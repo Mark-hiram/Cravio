@@ -73,6 +73,15 @@ const ROLE_LABELS: Record<AccountRole, string> = {
   admin: 'System Admin Account',
 };
 
+const DELIVERY_INSTRUCTION_PRESETS = [
+  'Call upon arrival',
+  'Leave at front desk',
+  'Leave with security',
+  'Leave at the gate',
+  'Hand directly to me',
+  'Knock lightly',
+] as const;
+
 export function AccountView({
   user,
   emailVerified,
@@ -162,6 +171,22 @@ export function AccountView({
     } finally {
       setLocating(false);
     }
+  };
+
+  const toggleInstructionPreset = (preset: string) => {
+    setInstructions((prev) => {
+      const parts = prev
+        .split(' · ')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const existingIdx = parts.findIndex((p) => p.toLowerCase() === preset.toLowerCase());
+      if (existingIdx >= 0) {
+        parts.splice(existingIdx, 1);
+        return parts.join(' · ');
+      }
+      const next = [...parts, preset].join(' · ');
+      return next.length <= LIMITS.instructionsMax ? next : prev;
+    });
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -490,8 +515,45 @@ export function AccountView({
                   </div>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-[#5C5852] mb-1">Drop-off notes</label>
+                  <div className="flex items-baseline justify-between gap-2 mb-1">
+                    <label
+                      htmlFor="saved-address-instructions"
+                      className="block text-xs font-medium text-[#5C5852]"
+                    >
+                      Drop-off notes
+                    </label>
+                    {instructions.length > 160 && (
+                      <span className="text-[11px] text-[#807A71] tabular-nums">
+                        {instructions.length}/{LIMITS.instructionsMax}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 mb-2" role="group" aria-label="Quick delivery instructions">
+                    {DELIVERY_INSTRUCTION_PRESETS.map((preset) => {
+                      const active = instructions
+                        .toLowerCase()
+                        .split(' · ')
+                        .map((p) => p.trim())
+                        .includes(preset.toLowerCase());
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => toggleInstructionPreset(preset)}
+                          className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                            active
+                              ? 'border-[#2D4F3C] bg-[#EAF0EC] text-[#2D4F3C]'
+                              : 'border-[#E5E1D8] bg-[#FAF9F7] text-[#5C5852] hover:text-[#171614] hover:border-[#2D4F3C]/40'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      );
+                    })}
+                  </div>
                   <input
+                    id="saved-address-instructions"
                     type="text"
                     maxLength={LIMITS.instructionsMax}
                     value={instructions}
