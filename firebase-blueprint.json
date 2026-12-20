@@ -1,0 +1,584 @@
+{
+  "entities": {
+    "Hotel": {
+      "title": "Hotel",
+      "description": "A restaurant/hotel listing on the Cravio Nyeri County marketplace.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "area": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "address": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 140
+        },
+        "cuisine": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 280
+        },
+        "deliveryMinutes": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "pickupMinutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 180
+        },
+        "deliveryFeeCents": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500000
+        },
+        "freeDeliveryThresholdCents": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5000000
+        },
+        "hours": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "coverImage": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "lat": {
+          "type": "number"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "sortOrder": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id", "name", "area", "address", "cuisine", "description",
+        "deliveryMinutes", "pickupMinutes", "deliveryFeeCents",
+        "freeDeliveryThresholdCents", "hours", "coverImage",
+        "lat", "lng", "active", "sortOrder", "createdAt", "updatedAt"
+      ]
+    },
+    "MenuItem": {
+      "title": "MenuItem",
+      "description": "A restaurant dish available for ordering on the menu.",
+      "type": "object",
+      "properties": {
+        "hotelId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hotelName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display name of the dish."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Grill & Choma", "Swahili Plates", "Chapati & Bowls", "Sides & Salads", "Desserts & Chai", "Drinks", "Wines & Spirits"],
+          "description": "Menu category grouping."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 280,
+          "description": "Short culinary description."
+        },
+        "priceCents": {
+          "type": "integer",
+          "description": "Unit price in integer cents."
+        },
+        "prepMinutes": {
+          "type": "integer",
+          "description": "Estimated kitchen prep time in minutes."
+        },
+        "calories": {
+          "type": "integer",
+          "description": "Estimated calories per serving."
+        },
+        "dietary": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Short unboxed dietary note such as Vegetarian or Gluten-Free."
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional local asset path for dish photo."
+        },
+        "available": {
+          "type": "boolean",
+          "description": "Whether the dish can currently be ordered."
+        },
+        "featured": {
+          "type": "boolean",
+          "description": "Whether the dish is highlighted on the storefront."
+        },
+        "sortOrder": {
+          "type": "integer",
+          "description": "Display ordering index."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "category", "description", "priceCents", "prepMinutes", "available", "featured", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private customer profile information.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 120
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "defaultFulfillment": {
+          "type": "string",
+          "enum": ["delivery", "pickup"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "defaultFulfillment", "createdAt", "updatedAt"]
+    },
+    "SavedAddress": {
+      "title": "SavedAddress",
+      "description": "A saved delivery address belonging to a customer.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "street": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 140
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "city": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "postalCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 20
+        },
+        "instructions": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "label", "street", "city", "postalCode", "createdAt"]
+    },
+    "FavoriteDish": {
+      "title": "FavoriteDish",
+      "description": "A bookmarked dish saved by a customer for quick reordering.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dishId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hotelId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hotelName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "priceCents": {
+          "type": "integer"
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "dishId", "hotelId", "hotelName", "name", "priceCents", "createdAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "A customer food order for delivery or pickup.",
+      "type": "object",
+      "properties": {
+        "orderCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^(TV|HG)-[0-9]{4,8}$"
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hotelId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hotelName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "customerPhone": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 32
+        },
+        "fulfillment": {
+          "type": "string",
+          "enum": ["delivery", "pickup"]
+        },
+        "deliveryAddress": {
+          "type": "string",
+          "maxLength": 220
+        },
+        "deliveryNotes": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["mpesa_on_delivery", "cash_on_delivery", "card_on_pickup"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["received", "preparing", "ready", "out_for_delivery", "completed", "cancelled"]
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded array of up to 20 line items."
+        },
+        "itemCount": {
+          "type": "integer"
+        },
+        "subtotalCents": {
+          "type": "integer"
+        },
+        "deliveryFeeCents": {
+          "type": "integer"
+        },
+        "taxCents": {
+          "type": "integer"
+        },
+        "tipCents": {
+          "type": "integer"
+        },
+        "totalCents": {
+          "type": "integer"
+        },
+        "estimatedMinutes": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "orderCode",
+        "userId",
+        "customerName",
+        "customerPhone",
+        "fulfillment",
+        "deliveryAddress",
+        "deliveryNotes",
+        "paymentMethod",
+        "status",
+        "items",
+        "itemCount",
+        "subtotalCents",
+        "deliveryFeeCents",
+        "taxCents",
+        "tipCents",
+        "totalCents",
+        "estimatedMinutes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HotelStaff": {
+      "title": "HotelStaff",
+      "description": "Admin-assigned hotel manager account linked to a specific Nyeri hotel.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 120
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "hotelId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hotelName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "displayName", "hotelId", "hotelName", "active", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted marker document for system administrators.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Verified customer feedback and star ratings for a completed order (dishes and hotel service). Contains zero contact/address PII.",
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^(TV|HG)-[0-9]{4,8}$"
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reviewerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "hotelId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hotelName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "foodRating": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "serviceRating": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "comment": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "dishNames": {
+          "type": "array",
+          "description": "Bounded list of up to 10 dish names from the order."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "orderId",
+        "orderCode",
+        "userId",
+        "reviewerName",
+        "hotelId",
+        "hotelName",
+        "foodRating",
+        "serviceRating",
+        "comment",
+        "dishNames",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/hotels/{hotelId}": {
+      "schema": { "$ref": "#/entities/Hotel" },
+      "description": "Public restaurant directory (zero PII); writes restricted strictly to verified system admins."
+    },
+    "/menuItems/{itemId}": {
+      "schema": { "$ref": "#/entities/MenuItem" },
+      "description": "Public restaurant menu catalog; writes restricted to system admins or assigned hotel managers."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private customer profile containing PII; restricted to owner or system admin."
+    },
+    "/users/{userId}/addresses/{addressId}": {
+      "schema": { "$ref": "#/entities/SavedAddress" },
+      "description": "Saved delivery addresses owned by the customer."
+    },
+    "/users/{userId}/favorites/{dishId}": {
+      "schema": { "$ref": "#/entities/FavoriteDish" },
+      "description": "Personal bookmarked favorite dishes owned strictly by the customer."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders containing delivery PII and line items; restricted to owner, assigned hotel manager, or system admin."
+    },
+    "/hotelStaff/{staffEmail}": {
+      "schema": { "$ref": "#/entities/HotelStaff" },
+      "description": "System-admin-managed hotel manager assignments keyed by lowercase email."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Server-managed system admin allowlist documents."
+    },
+    "/reviews/{orderId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Public customer ratings and feedback for completed orders (zero contact PII); writes restricted to the verified customer who completed the order."
+    }
+  }
+}

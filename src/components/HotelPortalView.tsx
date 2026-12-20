@@ -1,0 +1,1236 @@
+import { useMemo, useState } from 'react';
+import {
+  Check,
+  Clock,
+  MapPin,
+  Minus,
+  Pencil,
+  Phone,
+  Plus,
+  Search,
+  Trash2,
+} from 'lucide-react';
+import { DISH_PHOTO_PRESETS, type Dish } from '../data/defaultMenu';
+import type { Hotel } from '../data/hotels';
+import {
+  formatMoney,
+  LIMITS,
+  MENU_CATEGORIES,
+  type MenuCategory,
+  type OrderStatus,
+  truncate,
+} from '../lib/validation';
+import type { OrderRecord, OrderReviewRecord } from '../types';
+import { StarRatingDisplay } from './StarRating';
+
+interface HotelPortalViewProps {
+  hotel: Hotel;
+  isSystemAdmin: boolean;
+  allHotels: Hotel[];
+  onSwitchHotel?: (hotelId: string) => void;
+  orders: OrderRecord[];
+  reviews: OrderReviewRecord[];
+  menu: Dish[];
+  onAdvanceOrder: (orderId: string, nextStatus: OrderStatus) => Promise<void>;
+  onUpdateOrderEta: (orderId: string, estimatedMinutes: number) => Promise<void>;
+  onToggleAvailability: (dish: Dish) => Promise<void>;
+  onAddDish: (payload: {
+    hotelId: string;
+    hotelName: string;
+    name: string;
+    category: MenuCategory;
+    description: string;
+    priceCents: number;
+    prepMinutes: number;
+    dietary: string;
+    imageUrl: string;
+  }) => Promise<void>;
+  onUpdateDish: (
+    dish: Dish,
+    updates: {
+      name: string;
+      category: MenuCategory;
+      description: string;
+      priceCents: number;
+      prepMinutes: number;
+      dietary: string;
+      imageUrl: string;
+    },
+  ) => Promise<void>;
+  onDeleteDish: (dish: Dish) => Promise<void>;
+}
+
+type OrderFilter = 'active' | OrderStatus | 'all';
+type StockFilter = 'all' | 'in_stock' | 'out_of_stock';
+
+const NEXT_STATUS_MAP: Record<OrderStatus, { next: OrderStatus; label: string } | null> = {
+  received: { next: 'preparing', label: 'Start preparing' },
+  preparing: { next: 'ready', label: 'Mark ready' },
+  ready: { next: 'out_for_delivery', label: 'Dispatch rider' },
+  out_for_delivery: { next: 'completed', label: 'Mark delivered' },
+  completed: null,
+  cancelled: null,
+};
+
+const DELIVERY_STEPS: { key: OrderStatus; label: string }[] = [
+  { key: 'received', label: 'Received' },
+  { key: 'preparing', label: 'Preparing' },
+  { key: 'ready', label: 'Ready' },
+  { key: 'out_for_delivery', label: 'On the way' },
+  { key: 'completed', label: 'Delivered' },
+];
+
+const PICKUP_STEPS: { key: OrderStatus; label: string }[] = [
+  { key: 'received', label: 'Received' },
+  { key: 'preparing', label: 'Preparing' },
+  { key: 'ready', label: 'Ready' },
+  { key: 'completed', label: 'Picked up' },
+];
+
+const STATUS_LABELS: Record<OrderStatus, string> = {
+  received: 'Received',
+  preparing: 'Preparing',
+  ready: 'Ready',
+  out_for_delivery: 'Out for delivery',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
+};
+
+function formatOrderTime(value: unknown): string {
+  if (!value) return 'Just now';
+  try {
+    const asObj = value as { toDate?: () => Date; seconds?: number };
+    const date =
+      typeof asObj.toDate === 'function'
+        ? asObj.toDate()
+        : typeof asObj.seconds === 'number'
+          ? new Date(asObj.seconds * 1000)
+          : value instanceof Date
+            ? value
+            : null;
+    if (!date || Number.isNaN(date.getTime())) return 'Just now';
+    return date.toLocaleString('en-KE', {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  } catch {
+    return 'Just now';
+  }
+}
+
+export function HotelPortalView({
+  hotel,
+  isSystemAdmin,
+  allHotels,
+  onSwitchHotel,
+  orders,
+  reviews,
+  menu,
+  onAdvanceOrder,
+  onUpdateOrderEta,
+  onToggleAvailability,
+  onAddDish,
+  onUpdateDish,
+  onDeleteDish,
+}: HotelPortalViewProps) {
+  const [tab, setTab] = useState<'tickets' | 'menu' | 'reviews'>('tickets');
+  const [orderFilter, setOrderFilter] = useState<OrderFilter>('active');
+  const [orderSearch, setOrderSearch] = useState('');
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
+
+  const [stockFilter, setStockFilter] = useState<StockFilter>('all');
+  const [menuSearch, setMenuSearch] = useState('');
+  const [togglingDishId, setTogglingDishId] = useState<string | null>(null);
+
+  const [reviewRatingFilter, setReviewRatingFilter] = useState<'all' | '5' | '4plus' | '3down'>('all');
+  const [reviewSearch, setReviewSearch] = useState('');
+
+  const [showDishForm, setShowDishForm] = useState(false);
+  const [editingDish, setEditingDish] = useState<Dish | null>(null);
+  const [dishName, setDishName] = useState('');
+  const [dishCategory, setDishCategory] = useState<MenuCategory>('Grill & Choma');
+  const [dishPriceShillings, setDishPriceShillings] = useState('650');
+  const [dishPrep, setDishPrep] = useState('15');
+  const [dishDietary, setDishDietary] = useState('Halal');
+  const [dishDesc, setDishDesc] = useState('');
+  const [dishImageUrl, setDishImageUrl] = useState(DISH_PHOTO_PRESETS[0].url);
+  const [savingDish, setSavingDish] = useState(false);
+  const [dishError, setDishError] = useState('');
+
+  const hotelOrders = useMemo(
+    () => orders.filter((o) => o.hotelId === hotel.id),
+    [orders, hotel.id],
+  );
+  const activeOrders = useMemo(
+    () => hotelOrders.filter((o) => o.status !== 'completed' && o.status !== 'cancelled'),
+    [hotelOrders],
+  );
+  const completedOrders = useMemo(
+    () => hotelOrders.filter((o) => o.status === 'completed'),
+    [hotelOrders],
+  );
+  const totalSalesCents = useMemo(
+    () =>
+      hotelOrders
+        .filter((o) => o.status !== 'cancelled')
+        .reduce((sum, o) => sum + o.totalCents, 0),
+    [hotelOrders],
+  );
+
+  const statusCounts = useMemo(() => {
+    const counts: Record<OrderFilter, number> = {
+      active: 0,
+      all: hotelOrders.length,
+      received: 0,
+      preparing: 0,
+      ready: 0,
+      out_for_delivery: 0,
+      completed: 0,
+      cancelled: 0,
+    };
+    for (const o of hotelOrders) {
+      counts[o.status] += 1;
+      if (o.status !== 'completed' && o.status !== 'cancelled') {
+        counts.active += 1;
+      }
+    }
+    return counts;
+  }, [hotelOrders]);
+
+  const filteredOrders = useMemo(() => {
+    const q = orderSearch.trim().toLowerCase();
+    return hotelOrders.filter((o) => {
+      if (orderFilter === 'active') {
+        if (o.status === 'completed' || o.status === 'cancelled') return false;
+      } else if (orderFilter !== 'all' && o.status !== orderFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        o.orderCode.toLowerCase().includes(q) ||
+        o.customerName.toLowerCase().includes(q) ||
+        o.customerPhone.toLowerCase().includes(q) ||
+        o.deliveryAddress.toLowerCase().includes(q) ||
+        o.items.some((item) => item.name.toLowerCase().includes(q))
+      );
+    });
+  }, [hotelOrders, orderFilter, orderSearch]);
+
+  const hotelMenu = useMemo(
+    () => menu.filter((d) => d.hotelId === hotel.id),
+    [menu, hotel.id],
+  );
+  const inStockCount = hotelMenu.filter((d) => d.available).length;
+  const outOfStockCount = hotelMenu.length - inStockCount;
+
+  const filteredMenu = useMemo(() => {
+    const q = menuSearch.trim().toLowerCase();
+    return hotelMenu.filter((d) => {
+      if (stockFilter === 'in_stock' && !d.available) return false;
+      if (stockFilter === 'out_of_stock' && d.available) return false;
+      if (!q) return true;
+      return (
+        d.name.toLowerCase().includes(q) ||
+        d.category.toLowerCase().includes(q) ||
+        d.description.toLowerCase().includes(q)
+      );
+    });
+  }, [hotelMenu, stockFilter, menuSearch]);
+
+  const hotelReviews = useMemo(
+    () => reviews.filter((r) => r.hotelId === hotel.id),
+    [reviews, hotel.id],
+  );
+  const filteredHotelReviews = useMemo(() => {
+    const q = reviewSearch.trim().toLowerCase();
+    return hotelReviews.filter((r) => {
+      const avg = (r.foodRating + r.serviceRating) / 2;
+      if (reviewRatingFilter === '5' && avg < 4.75) return false;
+      if (reviewRatingFilter === '4plus' && avg < 4) return false;
+      if (reviewRatingFilter === '3down' && avg > 3.5) return false;
+      if (!q) return true;
+      return (
+        r.reviewerName.toLowerCase().includes(q) ||
+        r.orderCode.toLowerCase().includes(q) ||
+        r.comment.toLowerCase().includes(q) ||
+        r.dishNames.some((d) => d.toLowerCase().includes(q))
+      );
+    });
+  }, [hotelReviews, reviewRatingFilter, reviewSearch]);
+  const avgFoodRating =
+    hotelReviews.length > 0
+      ? hotelReviews.reduce((sum, r) => sum + r.foodRating, 0) / hotelReviews.length
+      : null;
+  const avgServiceRating =
+    hotelReviews.length > 0
+      ? hotelReviews.reduce((sum, r) => sum + r.serviceRating, 0) / hotelReviews.length
+      : null;
+
+  const resetForm = () => {
+    setEditingDish(null);
+    setDishName('');
+    setDishCategory('Grill & Choma');
+    setDishPriceShillings('650');
+    setDishPrep('15');
+    setDishDietary('Halal');
+    setDishDesc('');
+    setDishImageUrl(DISH_PHOTO_PRESETS[0].url);
+    setDishError('');
+  };
+
+  const openAddForm = () => {
+    resetForm();
+    setShowDishForm(true);
+  };
+
+  const openEditForm = (dish: Dish) => {
+    setEditingDish(dish);
+    setDishName(dish.name);
+    setDishCategory(dish.category);
+    setDishPriceShillings(String(Math.round(dish.priceCents / 100)));
+    setDishPrep(String(dish.prepMinutes));
+    setDishDietary(dish.dietary || '');
+    setDishDesc(dish.description);
+    setDishImageUrl(dish.imageUrl || DISH_PHOTO_PRESETS[0].url);
+    setDishError('');
+    setShowDishForm(true);
+  };
+
+  const handleSaveDish = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDishError('');
+    const name = truncate(dishName, LIMITS.dishNameMax);
+    const description = truncate(dishDesc, LIMITS.dishDescMax);
+    const priceNum = Number(dishPriceShillings);
+    const prepNum = Number(dishPrep);
+
+    if (name.length < 2 || description.length < 4) {
+      setDishError('Please enter a food name and short description.');
+      return;
+    }
+    if (!Number.isFinite(priceNum) || priceNum < 10) {
+      setDishError('Please enter a valid price in KSh.');
+      return;
+    }
+    if (!Number.isFinite(prepNum) || prepNum < 1 || prepNum > 180) {
+      setDishError('Prep time must be between 1 and 180 minutes.');
+      return;
+    }
+
+    const cleanImage = truncate(dishImageUrl, LIMITS.imageUrlMax);
+    if (
+      cleanImage &&
+      !cleanImage.startsWith('/') &&
+      !cleanImage.startsWith('https://')
+    ) {
+      setDishError('Image URL must start with / or https://.');
+      return;
+    }
+
+    setSavingDish(true);
+    try {
+      const payload = {
+        name,
+        category: dishCategory,
+        description,
+        priceCents: Math.round(priceNum * 100),
+        prepMinutes: Math.round(prepNum),
+        dietary: truncate(dishDietary, LIMITS.dietaryMax),
+        imageUrl: cleanImage,
+      };
+      if (editingDish) {
+        await onUpdateDish(editingDish, payload);
+      } else {
+        await onAddDish({
+          hotelId: hotel.id,
+          hotelName: hotel.name,
+          ...payload,
+        });
+      }
+      resetForm();
+      setShowDishForm(false);
+    } catch {
+      setDishError('Could not save dish right now. Please try again.');
+    } finally {
+      setSavingDish(false);
+    }
+  };
+
+  const handleAdvanceClick = async (orderId: string, nextStatus: OrderStatus) => {
+    setUpdatingOrderId(orderId);
+    try {
+      await onAdvanceOrder(orderId, nextStatus);
+      if (nextStatus === 'cancelled') setConfirmCancelId(null);
+    } finally {
+      setUpdatingOrderId(null);
+    }
+  };
+
+  const handleAdjustEta = async (order: OrderRecord, delta: number) => {
+    const nextEta = Math.max(5, Math.min(240, order.estimatedMinutes + delta));
+    if (nextEta === order.estimatedMinutes) return;
+    setUpdatingOrderId(order.id);
+    try {
+      await onUpdateOrderEta(order.id, nextEta);
+    } finally {
+      setUpdatingOrderId(null);
+    }
+  };
+
+  const handleToggleStock = async (dish: Dish) => {
+    setTogglingDishId(dish.id);
+    try {
+      await onToggleAvailability(dish);
+    } finally {
+      setTogglingDishId(null);
+    }
+  };
+
+  const ORDER_FILTER_OPTIONS: { key: OrderFilter; label: string }[] = [
+    { key: 'active', label: 'Active' },
+    { key: 'received', label: 'Received' },
+    { key: 'preparing', label: 'Preparing' },
+    { key: 'ready', label: 'Ready' },
+    { key: 'out_for_delivery', label: 'On the way' },
+    { key: 'completed', label: 'Completed' },
+    { key: 'cancelled', label: 'Cancelled' },
+    { key: 'all', label: 'All' },
+  ];
+
+  return (
+    <section className="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4 pb-6 border-b border-[#E5E1D8]">
+        <div>
+          <p className="text-xs text-[#807A71]">
+            Hotel Dashboard · {hotel.area} · {hotel.address}
+          </p>
+          <h1 className="mt-1 font-display text-3xl font-semibold text-[#171614]">
+            {hotel.name}
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          {isSystemAdmin && onSwitchHotel && (
+            <select
+              aria-label="Switch hotel portal"
+              value={hotel.id}
+              onChange={(e) => {
+                onSwitchHotel(e.target.value);
+                setShowDishForm(false);
+                setConfirmCancelId(null);
+                resetForm();
+              }}
+              className="min-h-[40px] px-3 rounded-lg border border-[#E5E1D8] bg-white text-xs font-medium text-[#171614]"
+            >
+              {allHotels.map((h) => (
+                <option key={h.id} value={h.id}>
+                  {h.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <div className="inline-flex p-1 rounded-lg bg-[#F2EFEA]">
+            <button
+              type="button"
+              onClick={() => setTab('tickets')}
+              className={`min-h-[36px] px-3.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                tab === 'tickets' ? 'bg-white text-[#171614] shadow-xs' : 'text-[#5C5852]'
+              }`}
+            >
+              Orders ({hotelOrders.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('menu')}
+              className={`min-h-[36px] px-3.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                tab === 'menu' ? 'bg-white text-[#171614] shadow-xs' : 'text-[#5C5852]'
+              }`}
+            >
+              Menu &amp; Stock ({hotelMenu.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('reviews')}
+              className={`min-h-[36px] px-3.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                tab === 'reviews' ? 'bg-white text-[#171614] shadow-xs' : 'text-[#5C5852]'
+              }`}
+            >
+              Reviews ({hotelReviews.length})
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* KPI Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white border border-[#E5E1D8] rounded-xl p-4">
+          <p className="text-xs text-[#807A71]">Active orders</p>
+          <p className="mt-1 text-2xl font-semibold text-[#171614] tabular-nums">
+            {activeOrders.length}
+          </p>
+        </div>
+        <div className="bg-white border border-[#E5E1D8] rounded-xl p-4">
+          <p className="text-xs text-[#807A71]">Completed</p>
+          <p className="mt-1 text-2xl font-semibold text-[#171614] tabular-nums">
+            {completedOrders.length}
+          </p>
+        </div>
+        <div className="bg-white border border-[#E5E1D8] rounded-xl p-4">
+          <p className="text-xs text-[#807A71]">Total sales</p>
+          <p className="mt-1 text-2xl font-semibold text-[#171614] tabular-nums">
+            {formatMoney(totalSalesCents)}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setTab('menu');
+            setStockFilter(outOfStockCount > 0 ? 'out_of_stock' : 'all');
+          }}
+          className="bg-white border border-[#E5E1D8] hover:border-[#2D4F3C]/40 rounded-xl p-4 text-left transition-colors"
+        >
+          <p className="text-xs text-[#807A71]">Items in stock</p>
+          <p className="mt-1 text-2xl font-semibold text-[#171614] tabular-nums">
+            {inStockCount} / {hotelMenu.length}
+          </p>
+          {outOfStockCount > 0 && (
+            <p className="mt-0.5 text-xs font-medium text-[#9E2A2B] tabular-nums">
+              {outOfStockCount} out of stock
+            </p>
+          )}
+        </button>
+      </div>
+
+      {/* Orders & Customer Tracking Tab */}
+      {tab === 'tickets' && (
+        <div className="space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+              {ORDER_FILTER_OPTIONS.map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setOrderFilter(opt.key)}
+                  className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                    orderFilter === opt.key
+                      ? 'bg-[#171614] text-white'
+                      : 'bg-white border border-[#E5E1D8] text-[#5C5852] hover:text-[#171614]'
+                  }`}
+                >
+                  {opt.label} ({statusCounts[opt.key]})
+                </button>
+              ))}
+            </div>
+
+            <div className="relative md:w-64 shrink-0">
+              <Search
+                className="w-4 h-4 text-[#807A71] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={orderSearch}
+                onChange={(e) => setOrderSearch(e.target.value)}
+                placeholder="Search code, customer, phone..."
+                className="w-full min-h-[40px] rounded-lg border border-[#E5E1D8] bg-white pl-9 pr-3 text-xs text-[#171614] focus:outline-none focus:ring-2 focus:ring-[#2D4F3C]/30 focus:border-[#2D4F3C]"
+              />
+            </div>
+          </div>
+
+          {filteredOrders.length === 0 ? (
+            <div className="bg-white border border-[#E5E1D8] rounded-2xl p-10 text-center">
+              <h2 className="font-display text-xl font-semibold text-[#171614]">
+                No matching orders for {hotel.name}
+              </h2>
+              <p className="mt-1.5 text-sm text-[#5C5852]">
+                {orderFilter === 'active'
+                  ? 'New customer orders placed with this hotel will appear here live.'
+                  : 'Try switching the status filter or clearing your search.'}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              {filteredOrders.map((order) => {
+                const isActive =
+                  order.status !== 'completed' && order.status !== 'cancelled';
+                const transition =
+                  order.fulfillment === 'pickup' && order.status === 'ready'
+                    ? { next: 'completed' as OrderStatus, label: 'Mark picked up' }
+                    : NEXT_STATUS_MAP[order.status];
+                const steps =
+                  order.fulfillment === 'pickup' ? PICKUP_STEPS : DELIVERY_STEPS;
+                const currentStepIndex = steps.findIndex((s) => s.key === order.status);
+                const busy = updatingOrderId === order.id;
+
+                return (
+                  <article
+                    key={order.id}
+                    className="bg-white border border-[#E5E1D8] rounded-2xl p-5 flex flex-col justify-between gap-4"
+                  >
+                    <div className="space-y-4">
+                      {/* Header: Order code, time, status */}
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-sm font-semibold text-[#171614]">
+                              {order.orderCode}
+                            </span>
+                            <span className="text-xs text-[#807A71]">
+                              · {formatOrderTime(order.createdAt)}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs text-[#5C5852]">
+                            {order.fulfillment === 'delivery' ? 'Delivery' : 'Pickup'} ·{' '}
+                            {order.paymentMethod === 'mpesa_on_delivery'
+                              ? 'M-Pesa on arrival'
+                              : 'Cash / Card'}
+                          </p>
+                        </div>
+                        <span
+                          className={`text-xs font-semibold ${
+                            order.status === 'cancelled'
+                              ? 'text-[#9E2A2B]'
+                              : order.status === 'completed'
+                                ? 'text-[#5C5852]'
+                                : 'text-[#2D4F3C]'
+                          }`}
+                        >
+                          {STATUS_LABELS[order.status]}
+                        </span>
+                      </div>
+
+                      {/* Customer-facing live tracking stepper */}
+                      {order.status !== 'cancelled' ? (
+                        <div
+                          className="rounded-xl bg-[#FAF9F7] border border-[#E5E1D8]/80 px-3.5 py-3"
+                          aria-label="Customer order tracking progress"
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            {steps.map((step, idx) => {
+                              const done = idx < currentStepIndex || order.status === 'completed';
+                              const active = idx === currentStepIndex && order.status !== 'completed';
+                              return (
+                                <div key={step.key} className="flex-1 flex flex-col items-center gap-1 min-w-0">
+                                  <div className="w-full flex items-center">
+                                    <div
+                                      className={`flex-1 h-0.5 ${
+                                        idx === 0
+                                          ? 'bg-transparent'
+                                          : done || active
+                                            ? 'bg-[#2D4F3C]'
+                                            : 'bg-[#E5E1D8]'
+                                      }`}
+                                    />
+                                    <span
+                                      className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 text-[10px] font-semibold ${
+                                        done
+                                          ? 'bg-[#2D4F3C] text-white'
+                                          : active
+                                            ? 'border-2 border-[#2D4F3C] bg-white text-[#2D4F3C]'
+                                            : 'bg-[#E5E1D8] text-[#807A71]'
+                                      }`}
+                                    >
+                                      {done ? <Check className="w-3 h-3" strokeWidth={2.5} /> : idx + 1}
+                                    </span>
+                                    <div
+                                      className={`flex-1 h-0.5 ${
+                                        idx === steps.length - 1
+                                          ? 'bg-transparent'
+                                          : done
+                                            ? 'bg-[#2D4F3C]'
+                                            : 'bg-[#E5E1D8]'
+                                      }`}
+                                    />
+                                  </div>
+                                  <span
+                                    className={`text-[10px] truncate max-w-full ${
+                                      active || done ? 'font-semibold text-[#171614]' : 'text-[#807A71]'
+                                    }`}
+                                  >
+                                    {step.label}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="text-xs text-[#9E2A2B] bg-[#FDF2F2] border border-[#9E2A2B]/15 rounded-lg px-3 py-2">
+                          This order was cancelled.
+                        </p>
+                      )}
+
+                      {/* Customer details & drop-off */}
+                      <div className="space-y-1.5 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-[#171614] text-sm">
+                            {order.customerName}
+                          </span>
+                          <a
+                            href={`tel:${order.customerPhone}`}
+                            className="inline-flex items-center gap-1.5 text-[#2D4F3C] font-medium hover:underline tabular-nums"
+                          >
+                            <Phone className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{order.customerPhone}</span>
+                          </a>
+                        </div>
+                        {order.fulfillment === 'delivery' && order.deliveryAddress && (
+                          <p className="flex items-start gap-1.5 text-[#5C5852]">
+                            <MapPin className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#807A71]" aria-hidden="true" />
+                            <span>{order.deliveryAddress}</span>
+                          </p>
+                        )}
+                        {order.deliveryNotes && (
+                          <p className="text-[#5C5852] bg-[#FAF9F7] rounded-lg px-3 py-2">
+                            {order.deliveryNotes}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Ordered items */}
+                      <ul className="pt-3 border-t border-[#E5E1D8] space-y-1.5 text-sm">
+                        {order.items.map((item, idx) => (
+                          <li key={`${item.dishId}-${idx}`} className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <span className="font-semibold tabular-nums">{item.qty}×</span>{' '}
+                              <span className="text-[#171614]">{item.name}</span>
+                              {item.modifiersLabel && (
+                                <p className="text-xs text-[#5C5852]">{item.modifiersLabel}</p>
+                              )}
+                              {item.note && (
+                                <p className="text-xs text-[#9E2A2B]">Note: {item.note}</p>
+                              )}
+                            </div>
+                            <span className="text-xs text-[#5C5852] tabular-nums shrink-0 pt-0.5">
+                              {formatMoney(item.unitPriceCents * item.qty)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    {/* Footer: Total, live ETA adjustment, status transition */}
+                    <div className="pt-3 border-t border-[#E5E1D8] space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        {isActive ? (
+                          <div className="inline-flex items-center gap-2 text-[#5C5852]">
+                            <Clock className="w-3.5 h-3.5 text-[#807A71]" aria-hidden="true" />
+                            <span>ETA</span>
+                            <div className="inline-flex items-center border border-[#E5E1D8] rounded-md bg-[#FAF9F7]">
+                              <button
+                                type="button"
+                                disabled={busy || order.estimatedMinutes <= 5}
+                                onClick={() => handleAdjustEta(order, -5)}
+                                aria-label={`Decrease ETA for ${order.orderCode}`}
+                                className="min-h-[30px] min-w-[30px] flex items-center justify-center text-[#5C5852] hover:text-[#171614] disabled:opacity-40"
+                              >
+                                <Minus className="w-3 h-3" />
+                              </button>
+                              <span className="px-2 font-semibold text-[#171614] tabular-nums">
+                                {order.estimatedMinutes} min
+                              </span>
+                              <button
+                                type="button"
+                                disabled={busy || order.estimatedMinutes >= 240}
+                                onClick={() => handleAdjustEta(order, 5)}
+                                aria-label={`Increase ETA for ${order.orderCode}`}
+                                className="min-h-[30px] min-w-[30px] flex items-center justify-center text-[#5C5852] hover:text-[#171614] disabled:opacity-40"
+                              >
+                                <Plus className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-[#807A71] tabular-nums">
+                            {order.itemCount} item{order.itemCount === 1 ? '' : 's'}
+                          </span>
+                        )}
+                        <span className="text-sm font-semibold text-[#171614] tabular-nums">
+                          {formatMoney(order.totalCents)}
+                        </span>
+                      </div>
+
+                      {isActive && (
+                        <div className="flex items-center gap-2">
+                          {transition && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleAdvanceClick(order.id, transition.next)}
+                              className="flex-1 min-h-[40px] px-3 rounded-lg bg-[#2D4F3C] text-white text-xs font-medium hover:bg-[#233E2F] disabled:opacity-60 transition-colors whitespace-nowrap"
+                            >
+                              {busy ? 'Updating...' : transition.label}
+                            </button>
+                          )}
+                          {confirmCancelId === order.id ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleAdvanceClick(order.id, 'cancelled')}
+                                className="min-h-[40px] px-3 rounded-lg bg-[#9E2A2B] text-white text-xs font-medium hover:bg-[#822122] disabled:opacity-60 transition-colors whitespace-nowrap"
+                              >
+                                Confirm cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmCancelId(null)}
+                                className="min-h-[40px] px-3 rounded-lg border border-[#E5E1D8] text-xs text-[#5C5852] hover:bg-[#F2EFEA] transition-colors"
+                              >
+                                Keep
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => setConfirmCancelId(order.id)}
+                              className="min-h-[40px] px-3 rounded-lg border border-[#E5E1D8] text-xs font-medium text-[#9E2A2B] hover:bg-[#FAF9F7] disabled:opacity-60 transition-colors"
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Menu & Stock Control Tab */}
+      {tab === 'menu' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-[#5C5852]">
+              Mark items <strong className="text-[#171614]">out of stock</strong> or back <strong className="text-[#171614]">in stock</strong> for <strong className="text-[#171614]">{hotel.name}</strong>. Updates sync live to customers.
+            </p>
+            <button
+              type="button"
+              onClick={() => (showDishForm && !editingDish ? setShowDishForm(false) : openAddForm())}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-lg bg-[#2D4F3C] text-white text-xs font-medium hover:bg-[#233E2F] transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{showDishForm && !editingDish ? 'Close form' : 'Add item'}</span>
+            </button>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="inline-flex p-1 rounded-lg bg-[#F2EFEA] self-start">
+              <button
+                type="button"
+                onClick={() => setStockFilter('all')}
+                className={`min-h-[34px] px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap tabular-nums ${
+                  stockFilter === 'all' ? 'bg-white text-[#171614] shadow-xs' : 'text-[#5C5852]'
+                }`}
+              >
+                All ({hotelMenu.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setStockFilter('in_stock')}
+                className={`min-h-[34px] px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap tabular-nums ${
+                  stockFilter === 'in_stock' ? 'bg-white text-[#171614] shadow-xs' : 'text-[#5C5852]'
+                }`}
+              >
+                In stock ({inStockCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setStockFilter('out_of_stock')}
+                className={`min-h-[34px] px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap tabular-nums ${
+                  stockFilter === 'out_of_stock' ? 'bg-white text-[#9E2A2B] shadow-xs' : 'text-[#5C5852]'
+                }`}
+              >
+                Out of stock ({outOfStockCount})
+              </button>
+            </div>
+
+            <div className="relative sm:w-64">
+              <Search
+                className="w-4 h-4 text-[#807A71] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={menuSearch}
+                onChange={(e) => setMenuSearch(e.target.value)}
+                placeholder="Search dishes or drinks..."
+                className="w-full min-h-[38px] rounded-lg border border-[#E5E1D8] bg-white pl-9 pr-3 text-xs text-[#171614] focus:outline-none focus:ring-2 focus:ring-[#2D4F3C]/30 focus:border-[#2D4F3C]"
+              />
+            </div>
+          </div>
+
+          {showDishForm && (
+            <form
+              onSubmit={handleSaveDish}
+              className="bg-white border border-[#E5E1D8] rounded-2xl p-5 space-y-4"
+            >
+              <h2 className="font-display text-lg font-semibold text-[#171614]">
+                {editingDish ? `Edit ${editingDish.name}` : `Add new food to ${hotel.name}`}
+              </h2>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#5C5852] mb-1">Food name</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={LIMITS.dishNameMax}
+                    value={dishName}
+                    onChange={(e) => setDishName(e.target.value)}
+                    placeholder="Kuku Choma Quarter"
+                    className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#5C5852] mb-1">Category</label>
+                  <select
+                    value={dishCategory}
+                    onChange={(e) => setDishCategory(e.target.value as MenuCategory)}
+                    className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm"
+                  >
+                    {MENU_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#5C5852] mb-1">Price (KSh)</label>
+                  <input
+                    type="number"
+                    min={10}
+                    required
+                    value={dishPriceShillings}
+                    onChange={(e) => setDishPriceShillings(e.target.value)}
+                    className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#5C5852] mb-1">Prep (min)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={180}
+                    required
+                    value={dishPrep}
+                    onChange={(e) => setDishPrep(e.target.value)}
+                    className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#5C5852] mb-1">Dietary note</label>
+                  <input
+                    type="text"
+                    maxLength={LIMITS.dietaryMax}
+                    value={dishDietary}
+                    onChange={(e) => setDishDietary(e.target.value)}
+                    placeholder="Halal · GF"
+                    className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#5C5852] mb-1">Description</label>
+                <textarea
+                  rows={2}
+                  required
+                  maxLength={LIMITS.dishDescMax}
+                  value={dishDesc}
+                  onChange={(e) => setDishDesc(e.target.value)}
+                  placeholder="Served hot with fresh kachumbari and lime."
+                  className="w-full rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 py-2 text-sm resize-none"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-xs font-medium text-[#5C5852]">
+                  Photo (pick a food or wines &amp; spirits preset, or paste an https:// URL)
+                </label>
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 max-h-60 overflow-y-auto pr-1">
+                  {DISH_PHOTO_PRESETS.map((preset) => {
+                    const selected = dishImageUrl === preset.url;
+                    return (
+                      <button
+                        key={preset.url}
+                        type="button"
+                        onClick={() => setDishImageUrl(preset.url)}
+                        className={`overflow-hidden rounded-lg border text-left transition-colors ${
+                          selected
+                            ? 'border-[#2D4F3C] ring-2 ring-[#2D4F3C]/30'
+                            : 'border-[#E5E1D8] hover:border-[#807A71]'
+                        }`}
+                      >
+                        <img
+                          src={preset.url}
+                          alt={preset.label}
+                          className="aspect-[4/3] w-full object-cover"
+                        />
+                        <span className="block px-1.5 py-1 text-[10px] font-medium text-[#5C5852] truncate">
+                          {preset.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <input
+                  type="text"
+                  maxLength={LIMITS.imageUrlMax}
+                  value={dishImageUrl}
+                  onChange={(e) => setDishImageUrl(e.target.value)}
+                  placeholder="https://... or choose a photo above"
+                  className="w-full min-h-[40px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-xs text-[#5C5852]"
+                />
+              </div>
+
+              {dishError && <p className="text-xs text-[#9E2A2B]">{dishError}</p>}
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="submit"
+                  disabled={savingDish}
+                  className="min-h-[42px] px-5 rounded-lg bg-[#2D4F3C] text-white text-xs font-medium hover:bg-[#233E2F] disabled:opacity-60"
+                >
+                  {savingDish ? 'Saving...' : editingDish ? 'Save changes' : 'Add food to menu'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDishForm(false);
+                    resetForm();
+                  }}
+                  className="min-h-[42px] px-4 text-xs text-[#5C5852] hover:bg-[#F2EFEA] rounded-lg"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+          {filteredMenu.length === 0 ? (
+            <div className="bg-white border border-[#E5E1D8] rounded-2xl p-10 text-center">
+              <p className="text-sm font-medium text-[#171614]">No menu items match this filter.</p>
+              <p className="mt-1 text-xs text-[#5C5852]">
+                {stockFilter === 'out_of_stock'
+                  ? 'Every dish and drink for this hotel is currently in stock.'
+                  : 'Try clearing your search or switching stock status.'}
+              </p>
+            </div>
+          ) : (
+            <div className="bg-white border border-[#E5E1D8] rounded-2xl overflow-hidden divide-y divide-[#E5E1D8]">
+              {filteredMenu.map((dish) => {
+                const isToggling = togglingDishId === dish.id;
+                return (
+                  <div
+                    key={dish.id}
+                    className={`p-4 sm:px-6 flex flex-wrap items-center justify-between gap-3 transition-colors ${
+                      dish.available ? '' : 'bg-[#FAF9F7]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      {dish.imageUrl ? (
+                        <img
+                          src={dish.imageUrl}
+                          alt={dish.name}
+                          className={`w-14 h-11 rounded-lg object-cover bg-[#EAE5DC] shrink-0 ${
+                            dish.available ? '' : 'opacity-50 grayscale'
+                          }`}
+                        />
+                      ) : null}
+                      <div className="min-w-0">
+                        <h3
+                          className={`text-sm font-semibold truncate ${
+                            dish.available ? 'text-[#171614]' : 'text-[#5C5852]'
+                          }`}
+                        >
+                          {dish.name}
+                        </h3>
+                        <p className="text-xs text-[#5C5852] tabular-nums">
+                          {dish.category} · {dish.prepMinutes} min · {formatMoney(dish.priceCents)}
+                          {!dish.available && (
+                            <span className="font-semibold text-[#9E2A2B]"> · Out of stock</span>
+                          )}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditForm(dish)}
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-[#E5E1D8] bg-white text-[#5C5852] hover:text-[#171614] hover:bg-[#F2EFEA] transition-colors"
+                        aria-label={`Edit ${dish.name}`}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteDish(dish)}
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-[#E5E1D8] bg-white text-[#807A71] hover:text-[#9E2A2B] hover:bg-[#FAF9F7] transition-colors"
+                        aria-label={`Delete ${dish.name}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isToggling}
+                        onClick={() => handleToggleStock(dish)}
+                        className={`min-h-[40px] px-3.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-60 ${
+                          dish.available
+                            ? 'border-[#E5E1D8] bg-white text-[#9E2A2B] hover:bg-[#FDF2F2]'
+                            : 'border-[#2D4F3C] bg-[#EAF0EC] text-[#2D4F3C] hover:bg-[#dce6df]'
+                        }`}
+                      >
+                        {isToggling
+                          ? 'Saving...'
+                          : dish.available
+                            ? 'Mark out of stock'
+                            : 'Mark in stock'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Reviews Tab */}
+      {tab === 'reviews' && (
+        <div className="space-y-4">
+          {hotelReviews.length === 0 ? (
+            <div className="bg-white border border-[#E5E1D8] rounded-2xl p-10 text-center">
+              <h2 className="font-display text-xl font-semibold text-[#171614]">
+                No diner reviews yet
+              </h2>
+              <p className="mt-1.5 text-sm text-[#5C5852]">
+                Once customers complete orders from {hotel.name}, their ratings for dishes and service will appear here.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="bg-white border border-[#E5E1D8] rounded-xl p-4">
+                  <p className="text-xs text-[#807A71]">Average dish rating</p>
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <span className="text-2xl font-semibold text-[#171614] tabular-nums">
+                      {avgFoodRating?.toFixed(1)}
+                    </span>
+                    <StarRatingDisplay value={avgFoodRating ?? 0} />
+                    <span className="text-xs text-[#807A71] tabular-nums">
+                      ({hotelReviews.length})
+                    </span>
+                  </div>
+                </div>
+                <div className="bg-white border border-[#E5E1D8] rounded-xl p-4">
+                  <p className="text-xs text-[#807A71]">Average service rating</p>
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <span className="text-2xl font-semibold text-[#171614] tabular-nums">
+                      {avgServiceRating?.toFixed(1)}
+                    </span>
+                    <StarRatingDisplay value={avgServiceRating ?? 0} />
+                    <span className="text-xs text-[#807A71] tabular-nums">
+                      ({hotelReviews.length})
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="inline-flex p-1 rounded-lg bg-[#F2EFEA] self-start overflow-x-auto no-scrollbar">
+                  {(
+                    [
+                      { key: 'all', label: 'All ratings' },
+                      { key: '5', label: '5 stars' },
+                      { key: '4plus', label: '4+ stars' },
+                      { key: '3down', label: '3 & below' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => setReviewRatingFilter(opt.key)}
+                      className={`min-h-[34px] px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                        reviewRatingFilter === opt.key
+                          ? 'bg-white text-[#171614] shadow-xs'
+                          : 'text-[#5C5852]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="relative sm:w-64">
+                  <Search
+                    className="w-4 h-4 text-[#807A71] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={reviewSearch}
+                    onChange={(e) => setReviewSearch(e.target.value)}
+                    placeholder="Search feedback or dish..."
+                    className="w-full min-h-[38px] rounded-lg border border-[#E5E1D8] bg-white pl-9 pr-3 text-xs text-[#171614] focus:outline-none focus:ring-2 focus:ring-[#2D4F3C]/30 focus:border-[#2D4F3C]"
+                  />
+                </div>
+              </div>
+
+              {filteredHotelReviews.length === 0 ? (
+                <div className="bg-white border border-[#E5E1D8] rounded-2xl p-8 text-center text-sm text-[#5C5852]">
+                  No reviews match this filter.
+                </div>
+              ) : (
+                <div className="bg-white border border-[#E5E1D8] rounded-2xl divide-y divide-[#E5E1D8]">
+                  {filteredHotelReviews.map((review) => (
+                    <article key={review.orderId} className="p-5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-sm font-semibold text-[#171614]">
+                          {review.reviewerName}{' '}
+                          <span className="font-mono text-xs font-normal text-[#807A71]">
+                            · {review.orderCode}
+                          </span>
+                          <span className="text-xs font-normal text-[#807A71]">
+                            {' '}· {formatOrderTime(review.createdAt)}
+                          </span>
+                        </p>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#5C5852] tabular-nums">
+                          <span className="inline-flex items-center gap-1">
+                            Dishes <StarRatingDisplay value={review.foodRating} size="xs" />
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            Service <StarRatingDisplay value={review.serviceRating} size="xs" />
+                          </span>
+                        </div>
+                      </div>
+                      <p className="text-xs text-[#807A71]">{review.dishNames.join(', ')}</p>
+                      {review.comment ? (
+                        <p className="text-sm text-[#171614] leading-relaxed">
+                          &ldquo;{review.comment}&rdquo;
+                        </p>
+                      ) : (
+                        <p className="text-xs text-[#807A71]">Rated without a written comment.</p>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Hearth & Grain",
+  "description": "Order wood-fired dishes, bowls, and desserts for delivery or pickup from Hearth & Grain on web and mobile.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
