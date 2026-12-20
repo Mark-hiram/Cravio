@@ -128,6 +128,7 @@ export default function App() {
 
   const [cart, setCart] = useState<CartItem[]>(loadSavedCart);
   const [cartOpen, setCartOpen] = useState(false);
+  const [bagBounceKey, setBagBounceKey] = useState(0);
   const [selectedDish, setSelectedDish] = useState<Dish | null>(null);
   const [pendingSwitchAdd, setPendingSwitchAdd] = useState<PendingAdd | null>(null);
 
@@ -775,23 +776,35 @@ export default function App() {
   };
 
   const commitAddToCart = (payload: PendingAdd, replaceExisting: boolean) => {
+    const base = replaceExisting ? [] : cart;
+    const existingIdx = base.findIndex((item) => item.cartKey === payload.cartKey);
+
+    if (existingIdx < 0 && base.length >= LIMITS.maxOrderItems) {
+      showToast('Maximum 20 unique dishes per order');
+      return;
+    }
+
+    if (existingIdx >= 0 && base[existingIdx].qty >= LIMITS.maxQtyPerItem) {
+      showToast(`Maximum ${LIMITS.maxQtyPerItem} of this item per order`);
+      return;
+    }
+
     setCart((prev) => {
-      const base = replaceExisting ? [] : prev;
-      const idx = base.findIndex((item) => item.cartKey === payload.cartKey);
+      const currentBase = replaceExisting ? [] : prev;
+      const idx = currentBase.findIndex((item) => item.cartKey === payload.cartKey);
       if (idx >= 0) {
-        const updated = [...base];
+        const updated = [...currentBase];
         updated[idx] = {
           ...updated[idx],
           qty: Math.min(LIMITS.maxQtyPerItem, updated[idx].qty + payload.qty),
         };
         return updated;
       }
-      if (base.length >= LIMITS.maxOrderItems) {
-        showToast('Maximum 20 unique dishes per order');
-        return base;
+      if (currentBase.length >= LIMITS.maxOrderItems) {
+        return currentBase;
       }
       return [
-        ...base,
+        ...currentBase,
         {
           cartKey: payload.cartKey,
           dishId: payload.dish.id,
@@ -807,6 +820,7 @@ export default function App() {
         },
       ];
     });
+    setBagBounceKey((k) => k + 1);
     showToast(`Added ${payload.dish.name} to bag`);
   };
 
@@ -1621,9 +1635,22 @@ export default function App() {
               className="inline-flex items-center gap-2 min-h-[38px] md:min-h-[40px] px-3.5 md:px-4 rounded-lg bg-[#2D4F3C] text-white text-xs md:text-sm font-medium hover:bg-[#233E2F] transition-colors whitespace-nowrap shrink-0"
             >
               <ShoppingBag className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span className="tabular-nums">
-                Bag{bagCount > 0 ? ` · ${bagCount} · ${formatMoney(bagSubtotal)}` : ''}
-              </span>
+              <span>Bag</span>
+              {bagCount > 0 && (
+                <>
+                  <span
+                    key={bagBounceKey}
+                    className={`inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-white text-[#233E2F] text-[11px] font-bold leading-none tabular-nums ${
+                      bagBounceKey > 0 ? 'animate-bag-bounce' : ''
+                    }`}
+                  >
+                    {bagCount}
+                  </span>
+                  <span className="hidden sm:inline tabular-nums opacity-90">
+                    {formatMoney(bagSubtotal)}
+                  </span>
+                </>
+              )}
             </button>
           </div>
         </div>
@@ -2280,10 +2307,20 @@ export default function App() {
             onClick={() => setCartOpen(true)}
             className="min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[#171614]"
           >
-            <ShoppingBag className="w-5 h-5" strokeWidth={1.9} />
-            <span className="text-[10px] font-medium tabular-nums">
-              Bag{bagCount > 0 ? ` (${bagCount})` : ''}
+            <span className="relative inline-flex">
+              <ShoppingBag className="w-5 h-5" strokeWidth={1.9} />
+              {bagCount > 0 && (
+                <span
+                  key={bagBounceKey}
+                  className={`absolute -top-1.5 -right-2.5 inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-[#2D4F3C] text-white text-[9px] font-bold leading-none tabular-nums ${
+                    bagBounceKey > 0 ? 'animate-bag-bounce' : ''
+                  }`}
+                >
+                  {bagCount}
+                </span>
+              )}
             </span>
+            <span className="text-[10px] font-medium">Bag</span>
           </button>
 
           <button
