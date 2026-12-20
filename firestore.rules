@@ -41,10 +41,9 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerified() && (
-        authEmailLower() == 'hirammarkkaranja@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      // Strictly one system admin account (must have verified email).
+      return isVerified() &&
+        authEmailLower() == 'hirammarkkaranja@gmail.com';
     }
 
     function isHotelStaff() {
@@ -261,6 +260,21 @@ service cloud.firestore {
         (oldStatus == 'out_for_delivery' && newStatus in ['completed', 'cancelled']);
     }
 
+    function isValidOrderMessage(data, orderId) {
+      return data.keys().hasAll([
+          'orderId', 'senderId', 'senderRole', 'senderName', 'text', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orderId', 'senderId', 'senderRole', 'senderName', 'text', 'createdAt'
+        ]) &&
+        data.orderId is string && data.orderId == orderId && isValidId(data.orderId) &&
+        data.senderId is string && data.senderId == request.auth.uid && isValidId(data.senderId) &&
+        data.senderRole in ['customer', 'hotel', 'admin'] &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
+        data.createdAt is timestamp;
+    }
+
     function isValidReview(data, orderId) {
       return data.keys().hasAll([
           'orderId', 'orderCode', 'userId', 'reviewerName', 'hotelId', 'hotelName',
@@ -282,6 +296,33 @@ service cloud.firestore {
         data.comment is string && data.comment.size() <= 400 &&
         data.dishNames is list && data.dishNames.size() >= 1 && data.dishNames.size() <= 10 &&
         data.dishNames[0] is string && data.dishNames[0].size() >= 1 && data.dishNames[0].size() <= 80 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPromotion(data, promoId) {
+      return data.keys().hasAll([
+          'code', 'title', 'discountType', 'discountValue', 'minOrderCents',
+          'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'title', 'description', 'discountType', 'discountValue',
+          'minOrderCents', 'hotelId', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(promoId) &&
+        data.code is string && data.code.size() >= 3 && data.code.size() <= 24 &&
+        data.code.matches('^[A-Z0-9_-]+$') &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 80 &&
+        isValidOptionalString(data, 'description', 200) &&
+        data.discountType in ['percent', 'fixed_cents'] &&
+        data.discountValue is int && data.discountValue >= 1 &&
+        (
+          (data.discountType == 'percent' && data.discountValue <= 80) ||
+          (data.discountType == 'fixed_cents' && data.discountValue <= 500000)
+        ) &&
+        data.minOrderCents is int && data.minOrderCents >= 0 && data.minOrderCents <= 5000000 &&
+        (!('hotelId' in data) || data.hotelId == '' || isValidId(data.hotelId)) &&
+        data.active is bool &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -319,12 +360,13 @@ service cloud.firestore {
           (
             isHotelManagerOf(hotelId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
+              'description', 'hours', 'deliveryMinutes', 'pickupMinutes',
               'mpesaType', 'mpesaNumber', 'mpesaAccount', 'mpesaName', 'updatedAt'
             ])
           )
         );
 
-      allow delete: if false;
+      allow delete: if isAdmin() && isValidId(hotelId);
     }
 
     match /menuItems/{itemId} {
@@ -469,6 +511,7 @@ service cloud.firestore {
       allow create: if isVerified() &&
         isValidId(orderId) &&
         isValidOrder(incoming()) &&
+        incoming().customerPhone.matches('^\\+254[17][0-9]{8}$') &&
         incoming().userId == request.auth.uid &&
         incoming().status == 'received' &&
         incoming().createdAt == request.time &&
@@ -500,11 +543,59 @@ service cloud.firestore {
         );
 
       allow delete: if false;
+
+      match /messages/{messageId} {
+        // Strictly isolated real-time order chat:
+        // Only the customer who placed the order, the assigned hotel manager for that order's hotelId,
+        // or the system admin may read or send messages. Messages are immutable.
+        allow get: if isSignedIn() && isValidId(orderId) && isValidId(messageId) &&
+          exists(/databases/$(database)/documents/orders/$(orderId)) && (
+            get(/databases/$(database)/documents/orders/$(orderId)).data.userId == request.auth.uid ||
+            isAdmin() ||
+            (
+              'hotelId' in get(/databases/$(database)/documents/orders/$(orderId)).data &&
+              isHotelManagerOf(get(/databases/$(database)/documents/orders/$(orderId)).data.hotelId)
+            )
+          );
+
+        allow list: if isSignedIn() && isValidId(orderId) &&
+          exists(/databases/$(database)/documents/orders/$(orderId)) && (
+            get(/databases/$(database)/documents/orders/$(orderId)).data.userId == request.auth.uid ||
+            isAdmin() ||
+            (
+              'hotelId' in get(/databases/$(database)/documents/orders/$(orderId)).data &&
+              isHotelManagerOf(get(/databases/$(database)/documents/orders/$(orderId)).data.hotelId)
+            )
+          );
+
+        allow create: if isVerified() &&
+          isValidId(orderId) &&
+          isValidId(messageId) &&
+          isValidOrderMessage(incoming(), orderId) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/orders/$(orderId)) && (
+            (
+              incoming().senderRole == 'customer' &&
+              get(/databases/$(database)/documents/orders/$(orderId)).data.userId == request.auth.uid
+            ) ||
+            (
+              incoming().senderRole == 'hotel' &&
+              'hotelId' in get(/databases/$(database)/documents/orders/$(orderId)).data &&
+              isHotelManagerOf(get(/databases/$(database)/documents/orders/$(orderId)).data.hotelId)
+            ) ||
+            (
+              incoming().senderRole == 'admin' &&
+              isAdmin()
+            )
+          );
+
+        allow update, delete: if false;
+      }
     }
 
     match /admins/{adminUid} {
-      allow get: if isVerified() && isValidId(adminUid) && request.auth.uid == adminUid;
-      allow list, create, update, delete: if false;
+      // Single-admin policy: secondary admin records are completely disabled.
+      allow read, write: if false;
     }
 
     match /reviews/{orderId} {
@@ -549,6 +640,31 @@ service cloud.firestore {
       allow delete: if isVerified() && isValidId(orderId) && (
         existing().userId == request.auth.uid || isAdmin()
       );
+    }
+
+    match /promotions/{promoId} {
+      // Public promotional offers (zero PII); admin-only management
+      allow get: if isValidId(promoId);
+      allow list: if true;
+
+      allow create: if isAdmin() &&
+        isValidId(promoId) &&
+        isValidPromotion(incoming(), promoId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(promoId) &&
+        isValidPromotion(incoming(), promoId) &&
+        incoming().code == existing().code &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'discountType', 'discountValue',
+          'minOrderCents', 'hotelId', 'active', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(promoId);
     }
   }
 }

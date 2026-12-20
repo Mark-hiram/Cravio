@@ -351,8 +351,10 @@
         },
         "customerPhone": {
           "type": "string",
-          "minLength": 5,
-          "maxLength": 32
+          "minLength": 13,
+          "maxLength": 32,
+          "pattern": "^\\+254[17][0-9]{8}$",
+          "description": "Required normalized Kenyan mobile number (+2547xxxxxxxx or +2541xxxxxxxx) on order creation."
         },
         "fulfillment": {
           "type": "string",
@@ -562,6 +564,98 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "Promotion": {
+      "title": "Promotion",
+      "description": "Platform or restaurant promotional offer managed strictly by system admins.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9_-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "discountType": {
+          "type": "string",
+          "enum": ["percent", "fixed_cents"]
+        },
+        "discountValue": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500000
+        },
+        "minOrderCents": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5000000
+        },
+        "hotelId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code", "title", "discountType", "discountValue", "minOrderCents", "active", "createdAt", "updatedAt"
+      ]
+    },
+    "OrderMessage": {
+      "title": "OrderMessage",
+      "description": "An immutable real-time chat message tied to a specific order between the customer and the hotel.",
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderRole": {
+          "type": "string",
+          "enum": ["customer", "hotel", "admin"]
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["orderId", "senderId", "senderRole", "senderName", "text", "createdAt"]
     }
   },
   "firestore": {
@@ -589,17 +683,25 @@
       "schema": { "$ref": "#/entities/Order" },
       "description": "Customer orders containing delivery PII and line items; restricted to owner, assigned hotel manager, or system admin."
     },
+    "/orders/{orderId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/OrderMessage" },
+      "description": "Immutable real-time chat messages strictly isolated to the order owner, assigned hotel manager, or system admin."
+    },
     "/hotelStaff/{staffEmail}": {
       "schema": { "$ref": "#/entities/HotelStaff" },
       "description": "System-admin-managed hotel manager assignments keyed by lowercase email."
     },
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
-      "description": "Server-managed system admin allowlist documents."
+      "description": "Locked/unused collection — single system admin policy enforced exclusively for hirammarkkaranja@gmail.com."
     },
     "/reviews/{orderId}": {
       "schema": { "$ref": "#/entities/Review" },
       "description": "Public customer ratings and feedback for completed orders (zero contact PII); writes restricted to the verified customer who completed the order."
+    },
+    "/promotions/{promoId}": {
+      "schema": { "$ref": "#/entities/Promotion" },
+      "description": "Public promotional offers; writes restricted strictly to verified system admins."
     }
   }
 }

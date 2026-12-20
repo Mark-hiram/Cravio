@@ -61,6 +61,16 @@ export interface OrderRecord {
   updatedAt?: Timestamp | null;
 }
 
+export interface OrderMessage {
+  id: string;
+  orderId: string;
+  senderId: string;
+  senderRole: AccountRole;
+  senderName: string;
+  text: string;
+  createdAt?: Timestamp | null;
+}
+
 export interface SavedAddress {
   id: string;
   userId: string;
@@ -107,6 +117,20 @@ export interface FavoriteDishRecord {
   priceCents: number;
   imageUrl?: string;
   createdAt?: Timestamp | null;
+}
+
+export interface PromotionRecord {
+  id: string;
+  code: string;
+  title: string;
+  description?: string;
+  discountType: 'percent' | 'fixed_cents';
+  discountValue: number;
+  minOrderCents: number;
+  hotelId?: string;
+  active: boolean;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
 }
 
 export type AppView = 'menu' | 'orders' | 'reviews' | 'hotel' | 'admin' | 'account';

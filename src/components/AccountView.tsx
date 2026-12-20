@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   Building2,
@@ -6,13 +6,21 @@ import {
   LocateFixed,
   LogOut,
   MapPin,
+  Pencil,
   Plus,
   ShieldCheck,
   Trash2,
   User as UserIcon,
 } from 'lucide-react';
 import { formatGpsAddress, getCurrentGpsPosition } from '../lib/gps';
-import { formatMoney, LIMITS, truncate } from '../lib/validation';
+import {
+  formatMoney,
+  type FulfillmentType,
+  isValidKenyanPhone,
+  LIMITS,
+  normalizeKenyanPhone,
+  truncate,
+} from '../lib/validation';
 import type {
   AccountRole,
   AppView,
@@ -28,6 +36,8 @@ interface AccountViewProps {
   emailVerified: boolean;
   role: AccountRole;
   staffAssignment: HotelStaffRecord | null;
+  profilePhone?: string;
+  defaultFulfillment?: FulfillmentType;
   addresses: SavedAddress[];
   favoriteDishes: FavoriteDishRecord[];
   onSignIn: () => void;
@@ -38,6 +48,11 @@ interface AccountViewProps {
   onResendVerification: () => Promise<void>;
   onRefreshVerification: () => Promise<boolean>;
   onSignOut: () => Promise<void>;
+  onUpdateProfile: (payload: {
+    displayName: string;
+    phone: string;
+    defaultFulfillment: FulfillmentType;
+  }) => Promise<void>;
   onNavigate: (view: AppView) => void;
   onAddFavoriteToBag: (fav: FavoriteDishRecord) => void;
   onRemoveFavorite: (dishId: string) => void;
@@ -63,6 +78,8 @@ export function AccountView({
   emailVerified,
   role,
   staffAssignment,
+  profilePhone = '',
+  defaultFulfillment = 'delivery',
   addresses,
   favoriteDishes,
   onSignIn,
@@ -73,12 +90,26 @@ export function AccountView({
   onResendVerification,
   onRefreshVerification,
   onSignOut,
+  onUpdateProfile,
   onNavigate,
   onAddFavoriteToBag,
   onRemoveFavorite,
   onAddAddress,
   onDeleteAddress,
 }: AccountViewProps) {
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [profName, setProfName] = useState(user?.displayName || '');
+  const [profPhone, setProfPhone] = useState(profilePhone);
+  const [profFulfillment, setProfFulfillment] = useState<FulfillmentType>(defaultFulfillment);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileError, setProfileError] = useState('');
+
+  useEffect(() => {
+    setProfName(user?.displayName || '');
+    setProfPhone(profilePhone);
+    setProfFulfillment(defaultFulfillment);
+  }, [user?.displayName, profilePhone, defaultFulfillment]);
+
   const [showForm, setShowForm] = useState(false);
   const [label, setLabel] = useState('Home');
   const [street, setStreet] = useState('');
@@ -89,6 +120,34 @@ export function AccountView({
   const [saving, setSaving] = useState(false);
   const [locating, setLocating] = useState(false);
   const [error, setError] = useState('');
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setProfileError('');
+    const cleanName = truncate(profName, LIMITS.customerNameMax);
+    if (cleanName.length < 1) {
+      setProfileError('Please enter your display name.');
+      return;
+    }
+    const cleanPhone = profPhone.trim() ? normalizeKenyanPhone(profPhone) : '';
+    if (cleanPhone && !isValidKenyanPhone(cleanPhone)) {
+      setProfileError('Enter a valid Kenyan phone number (e.g. +254 712 345 678 or 0712 345 678).');
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      await onUpdateProfile({
+        displayName: cleanName,
+        phone: cleanPhone,
+        defaultFulfillment: profFulfillment,
+      });
+      setEditingProfile(false);
+    } catch {
+      setProfileError('Could not update profile right now. Please try again.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
 
   const handleFillGps = async () => {
     setError('');
@@ -218,25 +277,114 @@ export function AccountView({
         </div>
       ) : (
         <>
-          <div className="bg-white border border-[#E5E1D8] rounded-2xl p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <p className="text-xs text-[#2D4F3C] font-medium">
-                {ROLE_LABELS[role]}
-                {staffAssignment ? ` · ${staffAssignment.hotelName}` : ''}
-              </p>
-              <p className="mt-0.5 text-base font-semibold text-[#171614]">
-                {user.displayName || 'Cravio Guest'}
-              </p>
-              <p className="text-sm text-[#5C5852]">{user.email}</p>
+          <div className="bg-white border border-[#E5E1D8] rounded-2xl p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <p className="text-xs text-[#2D4F3C] font-medium">
+                  {ROLE_LABELS[role]}
+                  {staffAssignment ? ` · ${staffAssignment.hotelName}` : ''}
+                </p>
+                <p className="mt-0.5 text-base font-semibold text-[#171614]">
+                  {user.displayName || 'Cravio Guest'}
+                </p>
+                <p className="text-sm text-[#5C5852]">
+                  {user.email}
+                  {profilePhone ? <span className="tabular-nums"> · {profilePhone}</span> : null}
+                </p>
+                <p className="mt-0.5 text-xs text-[#807A71]">
+                  Default order mode: {defaultFulfillment === 'pickup' ? 'Pickup' : 'Delivery'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {emailVerified && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingProfile((prev) => !prev);
+                      setProfileError('');
+                    }}
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-lg border border-[#E5E1D8] bg-white text-xs font-medium text-[#171614] hover:bg-[#F2EFEA] transition-colors"
+                  >
+                    <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{editingProfile ? 'Close' : 'Edit profile'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-lg border border-[#E5E1D8] bg-white text-sm font-medium text-[#171614] hover:bg-[#F2EFEA] transition-colors"
+                >
+                  <LogOut className="w-4 h-4" aria-hidden="true" />
+                  <span>Sign out</span>
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-lg border border-[#E5E1D8] bg-white text-sm font-medium text-[#171614] hover:bg-[#F2EFEA] transition-colors"
-            >
-              <LogOut className="w-4 h-4" aria-hidden="true" />
-              <span>Sign out</span>
-            </button>
+
+            {editingProfile && (
+              <form
+                onSubmit={handleSaveProfile}
+                className="pt-4 border-t border-[#E5E1D8] space-y-3"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#5C5852] mb-1">
+                      Display name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={80}
+                      value={profName}
+                      onChange={(e) => setProfName(e.target.value)}
+                      className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#5C5852] mb-1">
+                      M-Pesa / Phone (+254)
+                    </label>
+                    <input
+                      type="tel"
+                      maxLength={32}
+                      value={profPhone}
+                      onChange={(e) => setProfPhone(e.target.value)}
+                      placeholder="+254 712 345 678"
+                      className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#5C5852] mb-1">
+                      Preferred fulfillment
+                    </label>
+                    <select
+                      value={profFulfillment}
+                      onChange={(e) => setProfFulfillment(e.target.value as FulfillmentType)}
+                      className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm"
+                    >
+                      <option value="delivery">Delivery</option>
+                      <option value="pickup">Pickup</option>
+                    </select>
+                  </div>
+                </div>
+                {profileError && <p className="text-xs text-[#9E2A2B]">{profileError}</p>}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={savingProfile}
+                    className="min-h-[40px] px-4 rounded-lg bg-[#2D4F3C] text-white text-xs font-medium hover:bg-[#233E2F] disabled:opacity-60"
+                  >
+                    {savingProfile ? 'Saving...' : 'Save profile'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingProfile(false)}
+                    className="min-h-[40px] px-3 text-xs text-[#5C5852] hover:bg-[#F2EFEA] rounded-lg"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
 
           {!emailVerified && user.email && (

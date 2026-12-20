@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, LocateFixed, Minus, Plus, Trash2, X, ShoppingBag } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { formatGpsAddress, getCurrentGpsPosition } from '../lib/gps';
@@ -6,7 +6,9 @@ import {
   DELIVERY_FEE_CENTS,
   formatMoney,
   FREE_DELIVERY_THRESHOLD_CENTS,
+  isValidKenyanPhone,
   LIMITS,
+  normalizeKenyanPhone,
   type FulfillmentType,
   type PaymentMethod,
   truncate,
@@ -84,7 +86,9 @@ export function CartDrawer({
   const [gpsError, setGpsError] = useState('');
   const [ageConfirmed, setAgeConfirmed] = useState(false);
   const [formError, setFormError] = useState('');
+  const [phoneError, setPhoneError] = useState('');
   const [copiedMpesa, setCopiedMpesa] = useState(false);
+  const phoneInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleCopyMpesa = (num: string) => {
     void navigator.clipboard?.writeText(num).then(() => {
@@ -106,22 +110,29 @@ export function CartDrawer({
     }
   };
 
+  const prefilledForOpenRef = useRef(false);
+
   useEffect(() => {
     if (open) {
-      setFormError('');
-      if (user?.displayName && !customerName) {
-        setCustomerName(user.displayName);
-      }
-      if (defaultPhone && !customerPhone) {
-        setCustomerPhone(defaultPhone);
-      }
-      if (savedAddresses.length > 0 && !deliveryAddress) {
-        const first = savedAddresses[0];
-        setDeliveryAddress(
-          `${first.street}${first.unit ? `, ${first.unit}` : ''}, ${first.city} ${first.postalCode}`,
-        );
+      if (!prefilledForOpenRef.current) {
+        prefilledForOpenRef.current = true;
+        setFormError('');
+        setPhoneError('');
+        if (user?.displayName && !customerName) {
+          setCustomerName(user.displayName);
+        }
+        if (defaultPhone && !customerPhone) {
+          setCustomerPhone(defaultPhone);
+        }
+        if (savedAddresses.length > 0 && !deliveryAddress) {
+          const first = savedAddresses[0];
+          setDeliveryAddress(
+            `${first.street}${first.unit ? `, ${first.unit}` : ''}, ${first.city} ${first.postalCode}`,
+          );
+        }
       }
     } else {
+      prefilledForOpenRef.current = false;
       setStep('bag');
     }
   }, [open, user, defaultPhone, savedAddresses, customerName, customerPhone, deliveryAddress]);
@@ -160,7 +171,12 @@ export function CartDrawer({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setFormError('');
+    if (!navigator.onLine) {
+      setFormError('You appear to be offline. Reconnect to place your order.');
+      return;
+    }
     if (!user) {
       onSignIn();
       return;
@@ -171,7 +187,8 @@ export function CartDrawer({
     }
 
     const name = truncate(customerName, LIMITS.customerNameMax);
-    const phone = truncate(customerPhone, LIMITS.phoneMax);
+    const normalizedPhone = normalizeKenyanPhone(customerPhone);
+    const phone = truncate(normalizedPhone, LIMITS.phoneMax);
     const addr = fulfillment === 'delivery' ? truncate(deliveryAddress, LIMITS.addressMax) : '';
     const notes = truncate(deliveryNotes, LIMITS.notesMax);
 
@@ -179,10 +196,21 @@ export function CartDrawer({
       setFormError('Please enter your name (at least 2 characters).');
       return;
     }
-    if (phone.length < LIMITS.phoneMin) {
-      setFormError('Please enter a valid M-Pesa / phone number (e.g. +254 712 345 678).');
+    if (!phone) {
+      const msg = 'Please add your phone number so the restaurant can contact you.';
+      setPhoneError(msg);
+      setFormError(msg);
+      phoneInputRef.current?.focus();
       return;
     }
+    if (!isValidKenyanPhone(phone)) {
+      const msg = 'Please enter a valid Kenyan phone number (e.g. 0712 345 678 or +254 712 345 678).';
+      setPhoneError(msg);
+      setFormError(msg);
+      phoneInputRef.current?.focus();
+      return;
+    }
+    setPhoneError('');
     if (fulfillment === 'delivery' && addr.length < 5) {
       setFormError('Please enter your estate, road, or building in Nyeri.');
       return;
@@ -421,7 +449,7 @@ export function CartDrawer({
             </div>
           </>
         ) : (
-          <form onSubmit={handleSubmit} className="flex-1 flex flex-col overflow-hidden">
+          <form onSubmit={handleSubmit} noValidate className="flex-1 flex flex-col overflow-hidden">
             <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
               {!user && (
                 <div className="p-4 rounded-xl bg-[#EAF0EC] border border-[#2D4F3C]/15">
@@ -467,19 +495,55 @@ export function CartDrawer({
                     />
                   </div>
                   <div>
-                    <label htmlFor="checkout-phone" className="block text-xs font-medium text-[#5C5852] mb-1">
-                      M-Pesa / Phone number
-                    </label>
+                    <div className="flex items-baseline justify-between mb-1">
+                      <label htmlFor="checkout-phone" className="block text-xs font-medium text-[#5C5852]">
+                        M-Pesa / Phone number <span className="text-[#9E2A2B]" aria-hidden="true">*</span>
+                      </label>
+                      <span className="text-[11px] font-medium text-[#9E2A2B]">Required</span>
+                    </div>
                     <input
+                      ref={phoneInputRef}
                       id="checkout-phone"
                       type="tel"
+                      inputMode="tel"
+                      autoComplete="tel"
                       required
+                      aria-required="true"
+                      aria-invalid={phoneError ? 'true' : 'false'}
+                      aria-describedby={phoneError ? 'checkout-phone-error' : 'checkout-phone-hint'}
                       maxLength={LIMITS.phoneMax}
                       value={customerPhone}
-                      onChange={(e) => setCustomerPhone(e.target.value)}
+                      onChange={(e) => {
+                        setCustomerPhone(e.target.value);
+                        if (phoneError) setPhoneError('');
+                        if (formError) setFormError('');
+                      }}
+                      onBlur={() => {
+                        const trimmed = customerPhone.trim();
+                        if (!trimmed) {
+                          setPhoneError('Phone number is required to place an order.');
+                        } else if (!isValidKenyanPhone(trimmed)) {
+                          setPhoneError('Enter a valid Kenyan number (e.g. 0712 345 678 or +254 712 345 678).');
+                        } else {
+                          setPhoneError('');
+                        }
+                      }}
                       placeholder="+254 712 345 678"
-                      className="w-full min-h-[44px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3.5 text-sm text-[#171614] focus:outline-none focus:ring-2 focus:ring-[#2D4F3C]/30 focus:border-[#2D4F3C]"
+                      className={`w-full min-h-[44px] rounded-lg border bg-[#FAF9F7] px-3.5 text-sm text-[#171614] focus:outline-none focus:ring-2 ${
+                        phoneError
+                          ? 'border-[#9E2A2B] focus:ring-[#9E2A2B]/25 focus:border-[#9E2A2B]'
+                          : 'border-[#E5E1D8] focus:ring-[#2D4F3C]/30 focus:border-[#2D4F3C]'
+                      }`}
                     />
+                    {phoneError ? (
+                      <p id="checkout-phone-error" className="mt-1 text-xs text-[#9E2A2B] font-medium" role="alert">
+                        {phoneError}
+                      </p>
+                    ) : (
+                      <p id="checkout-phone-hint" className="mt-1 text-[11px] text-[#807A71]">
+                        Required so the restaurant or rider can reach you about your order.
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>
@@ -663,6 +727,9 @@ export function CartDrawer({
                         </span>
                       </p>
                     )}
+                    <p className="text-[11px] text-[#807A71] pt-1 border-t border-[#2D4F3C]/10">
+                      Orders are confirmed on payment verification by the restaurant.
+                    </p>
                   </div>
                 ) : (
                   <p className="text-xs text-[#807A71]">

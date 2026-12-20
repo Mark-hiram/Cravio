@@ -3,7 +3,9 @@ import {
   Check,
   Clock,
   Copy,
+  Download,
   MapPin,
+  MessageCircle,
   Minus,
   Pencil,
   Phone,
@@ -16,20 +18,25 @@ import { DISH_PHOTO_PRESETS, type Dish } from '../data/defaultMenu';
 import type { Hotel, MpesaType } from '../data/hotels';
 import type { HotelMpesaPayload } from '../hooks/useHotels';
 import {
+  downloadCsv,
   formatMoney,
   LIMITS,
   MENU_CATEGORIES,
   type MenuCategory,
   type OrderStatus,
+  toJsDate,
   truncate,
 } from '../lib/validation';
 import type { OrderRecord, OrderReviewRecord } from '../types';
+import { OrderChatDrawer } from './OrderChatDrawer';
 import { StarRatingDisplay } from './StarRating';
 
 interface HotelPortalViewProps {
   hotel: Hotel;
   hotelsSynced: boolean;
   isSystemAdmin: boolean;
+  currentUserId: string;
+  currentUserName: string;
   allHotels: Hotel[];
   onSwitchHotel?: (hotelId: string) => void;
   orders: OrderRecord[];
@@ -39,6 +46,15 @@ interface HotelPortalViewProps {
   onUpdateOrderEta: (orderId: string, estimatedMinutes: number) => Promise<void>;
   onToggleAvailability: (dish: Dish) => Promise<void>;
   onUpdateHotelMpesa: (hotel: Hotel, payload: HotelMpesaPayload) => Promise<void>;
+  onUpdateHotelDetails: (
+    hotel: Hotel,
+    payload: {
+      description: string;
+      hours: string;
+      deliveryMinutes: string;
+      pickupMinutes: number;
+    },
+  ) => Promise<void>;
   onAddDish: (payload: {
     hotelId: string;
     hotelName: string;
@@ -129,6 +145,8 @@ export function HotelPortalView({
   hotel,
   hotelsSynced,
   isSystemAdmin,
+  currentUserId,
+  currentUserName,
   allHotels,
   onSwitchHotel,
   orders,
@@ -138,15 +156,18 @@ export function HotelPortalView({
   onUpdateOrderEta,
   onToggleAvailability,
   onUpdateHotelMpesa,
+  onUpdateHotelDetails,
   onAddDish,
   onUpdateDish,
   onDeleteDish,
 }: HotelPortalViewProps) {
-  const [tab, setTab] = useState<'tickets' | 'menu' | 'reviews' | 'payment'>('tickets');
+  const [tab, setTab] = useState<'tickets' | 'menu' | 'reviews' | 'reports' | 'payment'>('tickets');
+  const [reportRange, setReportRange] = useState<'all' | 'today' | '7d' | '30d'>('30d');
   const [orderFilter, setOrderFilter] = useState<OrderFilter>('active');
   const [orderSearch, setOrderSearch] = useState('');
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
+  const [chatOrder, setChatOrder] = useState<OrderRecord | null>(null);
 
   const [stockFilter, setStockFilter] = useState<StockFilter>('all');
   const [menuSearch, setMenuSearch] = useState('');
@@ -164,6 +185,14 @@ export function HotelPortalView({
   const [mpesaSavedNote, setMpesaSavedNote] = useState('');
   const [copiedPreview, setCopiedPreview] = useState(false);
 
+  const [hotelHours, setHotelHours] = useState(hotel.hours);
+  const [hotelDeliveryMins, setHotelDeliveryMins] = useState(hotel.deliveryMinutes);
+  const [hotelPickupMins, setHotelPickupMins] = useState(String(hotel.pickupMinutes));
+  const [hotelDesc, setHotelDesc] = useState(hotel.description);
+  const [savingDetails, setSavingDetails] = useState(false);
+  const [detailsNote, setDetailsNote] = useState('');
+  const [detailsError, setDetailsError] = useState('');
+
   useEffect(() => {
     setMpesaType(hotel.mpesaType ?? '');
     setMpesaNumber(hotel.mpesaNumber ?? '');
@@ -171,7 +200,23 @@ export function HotelPortalView({
     setMpesaName(hotel.mpesaName ?? '');
     setMpesaError('');
     setMpesaSavedNote('');
-  }, [hotel.id, hotel.mpesaType, hotel.mpesaNumber, hotel.mpesaAccount, hotel.mpesaName]);
+    setHotelHours(hotel.hours);
+    setHotelDeliveryMins(hotel.deliveryMinutes);
+    setHotelPickupMins(String(hotel.pickupMinutes));
+    setHotelDesc(hotel.description);
+    setDetailsNote('');
+    setDetailsError('');
+  }, [
+    hotel.id,
+    hotel.mpesaType,
+    hotel.mpesaNumber,
+    hotel.mpesaAccount,
+    hotel.mpesaName,
+    hotel.hours,
+    hotel.deliveryMinutes,
+    hotel.pickupMinutes,
+    hotel.description,
+  ]);
 
   const [showDishForm, setShowDishForm] = useState(false);
   const [editingDish, setEditingDish] = useState<Dish | null>(null);
@@ -475,6 +520,102 @@ export function HotelPortalView({
     });
   };
 
+  const handleSaveDetails = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDetailsError('');
+    setDetailsNote('');
+    const pickup = Number(hotelPickupMins);
+    if (hotelDesc.trim().length < 4 || hotelHours.trim().length < 2) {
+      setDetailsError('Please enter a short description and operating hours.');
+      return;
+    }
+    if (!Number.isFinite(pickup) || pickup < 1 || pickup > 180) {
+      setDetailsError('Pickup time must be between 1 and 180 minutes.');
+      return;
+    }
+    setSavingDetails(true);
+    try {
+      await onUpdateHotelDetails(hotel, {
+        description: hotelDesc.trim(),
+        hours: hotelHours.trim(),
+        deliveryMinutes: hotelDeliveryMins.trim() || '25–35 min',
+        pickupMinutes: Math.round(pickup),
+      });
+      setDetailsNote('Operating hours and restaurant details updated live.');
+    } catch {
+      setDetailsError('Could not update restaurant details right now.');
+    } finally {
+      setSavingDetails(false);
+    }
+  };
+
+  const reportOrders = useMemo(() => {
+    if (reportRange === 'all') return hotelOrders;
+    const now = Date.now();
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const cutoff =
+      reportRange === 'today'
+        ? startOfToday.getTime()
+        : reportRange === '7d'
+          ? now - 7 * 24 * 60 * 60 * 1000
+          : now - 30 * 24 * 60 * 60 * 1000;
+    return hotelOrders.filter((o) => {
+      const d = toJsDate(o.createdAt);
+      return d ? d.getTime() >= cutoff : true;
+    });
+  }, [hotelOrders, reportRange]);
+
+  const reportSummary = useMemo(() => {
+    const valid = reportOrders.filter((o) => o.status !== 'cancelled');
+    const revenueCents = valid.reduce((s, o) => s + o.totalCents, 0);
+    const completed = reportOrders.filter((o) => o.status === 'completed').length;
+    const cancelled = reportOrders.filter((o) => o.status === 'cancelled').length;
+    const deliveryCount = valid.filter((o) => o.fulfillment === 'delivery').length;
+    const pickupCount = valid.filter((o) => o.fulfillment === 'pickup').length;
+    const avgOrderCents = valid.length > 0 ? Math.round(revenueCents / valid.length) : 0;
+
+    const dishMap = new Map<string, { name: string; qty: number; revenueCents: number }>();
+    for (const order of valid) {
+      for (const item of order.items) {
+        const cur = dishMap.get(item.name) ?? { name: item.name, qty: 0, revenueCents: 0 };
+        cur.qty += item.qty;
+        cur.revenueCents += item.unitPriceCents * item.qty;
+        dishMap.set(item.name, cur);
+      }
+    }
+    const topDishes = Array.from(dishMap.values())
+      .sort((a, b) => b.revenueCents - a.revenueCents)
+      .slice(0, 8);
+
+    return {
+      totalOrders: reportOrders.length,
+      completed,
+      cancelled,
+      revenueCents,
+      avgOrderCents,
+      deliveryCount,
+      pickupCount,
+      topDishes,
+    };
+  }, [reportOrders]);
+
+  const handleExportHotelCsv = () => {
+    downloadCsv(
+      `cravio-${hotel.id}-orders-${reportRange}.csv`,
+      ['Order Code', 'Date', 'Status', 'Fulfillment', 'Payment', 'Items', 'Total (KSh)'],
+      reportOrders.map((o) => [
+        o.orderCode,
+        toJsDate(o.createdAt)?.toISOString() ?? '',
+        o.status,
+        o.fulfillment,
+        o.paymentMethod,
+        o.itemCount,
+        Math.round(o.totalCents / 100),
+      ]),
+    );
+  };
+
   const ORDER_FILTER_OPTIONS: { key: OrderFilter; label: string }[] = [
     { key: 'active', label: 'Active' },
     { key: 'received', label: 'Received' },
@@ -549,12 +690,21 @@ export function HotelPortalView({
             </button>
             <button
               type="button"
+              onClick={() => setTab('reports')}
+              className={`min-h-[36px] px-3.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                tab === 'reports' ? 'bg-white text-[#171614] shadow-xs' : 'text-[#5C5852]'
+              }`}
+            >
+              Reports
+            </button>
+            <button
+              type="button"
               onClick={() => setTab('payment')}
               className={`min-h-[36px] px-3.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                 tab === 'payment' ? 'bg-white text-[#171614] shadow-xs' : 'text-[#5C5852]'
               }`}
             >
-              Payment
+              Settings &amp; Pay
             </button>
           </div>
         </div>
@@ -891,6 +1041,15 @@ export function HotelPortalView({
                           )}
                         </div>
                       )}
+
+                      <button
+                        type="button"
+                        onClick={() => setChatOrder(order)}
+                        className="w-full min-h-[38px] px-3 rounded-lg border border-[#2D4F3C]/30 bg-[#F4F7F5] text-xs font-medium text-[#2D4F3C] hover:bg-[#EAF0EC] transition-colors inline-flex items-center justify-center gap-1.5"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Chat with {order.customerName}</span>
+                      </button>
                     </div>
                   </article>
                 );
@@ -1326,9 +1485,196 @@ export function HotelPortalView({
           )}
         </div>
       )}
-      {/* Payment (M-Pesa Paybill / Till) Tab */}
+      {/* Sales Reports Tab */}
+      {tab === 'reports' && (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex p-1 rounded-lg bg-[#F2EFEA]">
+              {(
+                [
+                  { key: 'today', label: 'Today' },
+                  { key: '7d', label: '7 days' },
+                  { key: '30d', label: '30 days' },
+                  { key: 'all', label: 'All time' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setReportRange(opt.key)}
+                  className={`min-h-[34px] px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    reportRange === opt.key
+                      ? 'bg-white text-[#171614] shadow-xs'
+                      : 'text-[#5C5852]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleExportHotelCsv}
+              disabled={reportOrders.length === 0}
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-lg border border-[#E5E1D8] bg-white text-xs font-medium text-[#171614] hover:bg-[#F2EFEA] disabled:opacity-50 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Export CSV</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white border border-[#E5E1D8] rounded-xl p-4">
+              <p className="text-xs text-[#807A71]">Sales revenue</p>
+              <p className="mt-1 text-2xl font-semibold text-[#171614] tabular-nums">
+                {formatMoney(reportSummary.revenueCents)}
+              </p>
+            </div>
+            <div className="bg-white border border-[#E5E1D8] rounded-xl p-4">
+              <p className="text-xs text-[#807A71]">Orders</p>
+              <p className="mt-1 text-2xl font-semibold text-[#171614] tabular-nums">
+                {reportSummary.totalOrders}
+              </p>
+              <p className="text-[11px] text-[#5C5852] tabular-nums">
+                {reportSummary.completed} completed · {reportSummary.cancelled} cancelled
+              </p>
+            </div>
+            <div className="bg-white border border-[#E5E1D8] rounded-xl p-4">
+              <p className="text-xs text-[#807A71]">Avg. order value</p>
+              <p className="mt-1 text-2xl font-semibold text-[#171614] tabular-nums">
+                {formatMoney(reportSummary.avgOrderCents)}
+              </p>
+            </div>
+            <div className="bg-white border border-[#E5E1D8] rounded-xl p-4">
+              <p className="text-xs text-[#807A71]">Fulfillment split</p>
+              <p className="mt-1 text-sm font-semibold text-[#171614] tabular-nums">
+                {reportSummary.deliveryCount} delivery · {reportSummary.pickupCount} pickup
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-white border border-[#E5E1D8] rounded-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E5E1D8]">
+              <h2 className="font-display text-lg font-semibold text-[#171614]">
+                Best-selling items
+              </h2>
+            </div>
+            {reportSummary.topDishes.length === 0 ? (
+              <div className="p-8 text-center text-sm text-[#5C5852]">
+                No completed or active sales recorded in this date range yet.
+              </div>
+            ) : (
+              <ul className="divide-y divide-[#E5E1D8]">
+                {reportSummary.topDishes.map((dish, idx) => (
+                  <li
+                    key={dish.name}
+                    className="px-5 py-3.5 flex items-center justify-between gap-4 text-sm"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="text-xs font-mono text-[#807A71] tabular-nums w-5">
+                        {idx + 1}.
+                      </span>
+                      <span className="font-medium text-[#171614] truncate">{dish.name}</span>
+                    </div>
+                    <div className="flex items-center gap-4 text-xs shrink-0 tabular-nums">
+                      <span className="text-[#5C5852]">{dish.qty} sold</span>
+                      <span className="font-semibold text-[#171614]">
+                        {formatMoney(dish.revenueCents)}
+                      </span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Payment (M-Pesa Paybill / Till) & Operating Details Tab */}
       {tab === 'payment' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="space-y-6">
+          <form
+            onSubmit={handleSaveDetails}
+            className="bg-white border border-[#E5E1D8] rounded-2xl p-5 sm:p-6 space-y-4"
+          >
+            <div>
+              <h2 className="font-display text-xl font-semibold text-[#171614]">
+                Operating hours &amp; details
+              </h2>
+              <p className="mt-1 text-xs text-[#5C5852]">
+                Keep your opening hours, estimated prep times, and short description accurate for Nyeri diners.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-[#5C5852] mb-1">
+                  Operating hours
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={60}
+                  value={hotelHours}
+                  onChange={(e) => setHotelHours(e.target.value)}
+                  placeholder="10:00 AM – 10:00 PM"
+                  className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#5C5852] mb-1">
+                  Delivery estimate
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={32}
+                  value={hotelDeliveryMins}
+                  onChange={(e) => setHotelDeliveryMins(e.target.value)}
+                  placeholder="25–35 min"
+                  className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#5C5852] mb-1">
+                  Pickup ready (min)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={180}
+                  required
+                  value={hotelPickupMins}
+                  onChange={(e) => setHotelPickupMins(e.target.value)}
+                  className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm tabular-nums"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#5C5852] mb-1">
+                Short description
+              </label>
+              <textarea
+                rows={2}
+                required
+                maxLength={280}
+                value={hotelDesc}
+                onChange={(e) => setHotelDesc(e.target.value)}
+                className="w-full rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 py-2 text-sm resize-none"
+              />
+            </div>
+            {detailsError && <p className="text-xs text-[#9E2A2B]">{detailsError}</p>}
+            {detailsNote && <p className="text-xs font-medium text-[#2D4F3C]">{detailsNote}</p>}
+            <button
+              type="submit"
+              disabled={savingDetails || !hotelsSynced}
+              className="min-h-[40px] px-5 rounded-lg bg-[#2D4F3C] text-white text-xs font-medium hover:bg-[#233E2F] disabled:opacity-60 transition-colors"
+            >
+              {savingDetails ? 'Saving...' : 'Save operating details'}
+            </button>
+          </form>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form
             onSubmit={handleSaveMpesa}
             className="lg:col-span-7 bg-white border border-[#E5E1D8] rounded-2xl p-5 sm:p-6 space-y-5"
@@ -1573,8 +1919,16 @@ export function HotelPortalView({
               Only your restaurant&apos;s own manager account and System Admin can change these payment numbers. Updates sync immediately to checkout and active M-Pesa orders.
             </p>
           </div>
+          </div>
         </div>
       )}
+      <OrderChatDrawer
+        order={chatOrder}
+        onClose={() => setChatOrder(null)}
+        currentUserId={currentUserId}
+        senderRole={isSystemAdmin ? 'admin' : 'hotel'}
+        senderName={isSystemAdmin ? currentUserName || 'Cravio Support' : hotel.name}
+      />
     </section>
   );
 }

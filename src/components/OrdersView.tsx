@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import type { User } from 'firebase/auth';
-import { Check, Clock, Copy, RotateCcw, Star } from 'lucide-react';
+import { Check, Clock, Copy, MessageCircle, RotateCcw, Star } from 'lucide-react';
 import type { Hotel } from '../data/hotels';
 import { formatMoney, type OrderStatus } from '../lib/validation';
 import type { OrderRecord, OrderReviewRecord } from '../types';
+import { OrderChatDrawer } from './OrderChatDrawer';
 import { StarRatingDisplay, StarRatingInput } from './StarRating';
 
 interface OrdersViewProps {
@@ -88,6 +89,7 @@ export function OrdersView({
   const [savingReview, setSavingReview] = useState(false);
   const [reviewError, setReviewError] = useState('');
   const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
+  const [chatOrder, setChatOrder] = useState<OrderRecord | null>(null);
 
   const handleCopyNumber = (orderId: string, num: string) => {
     void navigator.clipboard?.writeText(num).then(() => {
@@ -452,6 +454,15 @@ export function OrdersView({
                 <div className="mt-5 flex flex-wrap items-center gap-3">
                   <button
                     type="button"
+                    onClick={() => setChatOrder(order)}
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-lg border border-[#2D4F3C]/30 bg-[#F4F7F5] text-xs font-medium text-[#2D4F3C] hover:bg-[#EAF0EC] transition-colors whitespace-nowrap"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Chat with {order.hotelName || 'hotel'}</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => onReorder(order)}
                     className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-lg border border-[#E5E1D8] bg-white text-xs font-medium text-[#171614] hover:bg-[#F2EFEA] transition-colors whitespace-nowrap"
                   >
@@ -485,6 +496,13 @@ export function OrdersView({
           })}
         </div>
       )}
+      <OrderChatDrawer
+        order={chatOrder}
+        onClose={() => setChatOrder(null)}
+        currentUserId={user.uid}
+        senderRole="customer"
+        senderName={user.displayName || chatOrder?.customerName || 'Customer'}
+      />
     </section>
   );
 }

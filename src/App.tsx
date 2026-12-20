@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -46,6 +46,7 @@ import { CartDrawer } from './components/CartDrawer';
 import { DishImage } from './components/DishImage';
 import { DishModal } from './components/DishModal';
 import { HotelPortalView } from './components/HotelPortalView';
+import { NotificationBell } from './components/NotificationBell';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { OrdersView } from './components/OrdersView';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -61,8 +62,10 @@ import {
   formatMoney,
   FREE_DELIVERY_THRESHOLD_CENTS,
   generateOrderCode,
+  isValidKenyanPhone,
   LIMITS,
   MENU_CATEGORIES,
+  normalizeKenyanPhone,
   sanitizeId,
   truncate,
   type FulfillmentType,
@@ -79,7 +82,9 @@ import type {
   HotelStaffRecord,
   OrderRecord,
   OrderReviewRecord,
+  PromotionRecord,
   SavedAddress,
+  UserProfile,
 } from './types';
 
 import { AuthModal } from './components/AuthModal';
@@ -139,6 +144,8 @@ export default function App() {
   const [staffAssignment, setStaffAssignment] = useState<HotelStaffRecord | null>(null);
   const [staffResolved, setStaffResolved] = useState(false);
   const [hotelStaff, setHotelStaff] = useState<HotelStaffRecord[]>([]);
+  const [customers, setCustomers] = useState<UserProfile[]>([]);
+  const [promotions, setPromotions] = useState<PromotionRecord[]>([]);
   const [adminPreviewHotelId, setAdminPreviewHotelId] = useState<string>('');
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
   const [favorites, setFavorites] = useState<FavoriteDishRecord[]>(() => {
@@ -155,6 +162,8 @@ export default function App() {
   });
   const [reviews, setReviews] = useState<OrderReviewRecord[]>([]);
   const [userPhone, setUserPhone] = useState('');
+  const [userDefaultFulfillment, setUserDefaultFulfillment] = useState<FulfillmentType>('delivery');
+  const inFlightOrderRef = useRef(false);
 
   const [userLocation, setUserLocation] = useState<GpsCoords | null>(null);
   const [locatingGps, setLocatingGps] = useState(false);
@@ -180,7 +189,9 @@ export default function App() {
     getHotelById,
     seedHotels,
     saveHotel,
+    deleteHotel,
     updateHotelMpesa,
+    updateHotelDetails,
     toggleHotelActive,
   } = useHotels({
     authReady,
@@ -293,6 +304,9 @@ export default function App() {
       } else {
         const data = snap.data();
         if (typeof data.phone === 'string') setUserPhone(data.phone);
+        if (data.defaultFulfillment === 'pickup' || data.defaultFulfillment === 'delivery') {
+          setUserDefaultFulfillment(data.defaultFulfillment);
+        }
       }
     } catch (error) {
       console.warn('Could not sync user profile:', error);
@@ -341,6 +355,9 @@ export default function App() {
         setAdminOrders([]);
         setStaffAssignment(null);
         setHotelStaff([]);
+        setCustomers([]);
+        setUserPhone('');
+        setUserDefaultFulfillment('delivery');
         setAddresses([]);
         setAuthReady(true);
         setStaffResolved(true);
@@ -615,10 +632,64 @@ export default function App() {
     }
   }, []);
 
+  const fetchCustomers = useCallback(async () => {
+    const path = 'users';
+    try {
+      const q = query(collection(db, path), limit(100));
+      const snap = await getDocs(q);
+      setCustomers(
+        snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            uid: String(data.uid ?? d.id),
+            displayName: String(data.displayName ?? 'Customer'),
+            email: String(data.email ?? ''),
+            phone: String(data.phone ?? ''),
+            defaultFulfillment: data.defaultFulfillment === 'pickup' ? 'pickup' : 'delivery',
+            createdAt: data.createdAt ?? null,
+            updatedAt: data.updatedAt ?? null,
+          };
+        }),
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  }, []);
+
+  const fetchPromotions = useCallback(async () => {
+    const path = 'promotions';
+    try {
+      const q = query(collection(db, path), limit(50));
+      const snap = await getDocs(q);
+      setPromotions(
+        snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            code: String(data.code ?? ''),
+            title: String(data.title ?? ''),
+            description: String(data.description ?? ''),
+            discountType: data.discountType === 'fixed_cents' ? 'fixed_cents' : 'percent',
+            discountValue: Number(data.discountValue ?? 0),
+            minOrderCents: Number(data.minOrderCents ?? 0),
+            hotelId: String(data.hotelId ?? ''),
+            active: Boolean(data.active),
+            createdAt: data.createdAt ?? null,
+            updatedAt: data.updatedAt ?? null,
+          };
+        }),
+      );
+    } catch (error) {
+      console.warn('Could not load promotions:', error);
+    }
+  }, []);
+
   useEffect(() => {
     if (!authReady || !uid || !isSystemAdmin || view !== 'admin') return;
     void fetchHotelStaff();
-  }, [authReady, uid, isSystemAdmin, view, fetchHotelStaff]);
+    void fetchCustomers();
+    void fetchPromotions();
+  }, [authReady, uid, isSystemAdmin, view, fetchHotelStaff, fetchCustomers, fetchPromotions]);
 
   // Live subscription to orders for the active Hotel Portal (scoped by hotelId to satisfy rules)
   useEffect(() => {
@@ -859,6 +930,14 @@ export default function App() {
     tipCents: number;
   }) => {
     if (!user || cart.length === 0) return;
+    const normalizedPhone = truncate(normalizeKenyanPhone(payload.customerPhone), LIMITS.phoneMax);
+    if (!isValidKenyanPhone(normalizedPhone)) {
+      throw new Error('Please add a valid Kenyan phone number (e.g. 0712 345 678 or +254 712 345 678) before ordering.');
+    }
+    if (inFlightOrderRef.current) {
+      throw new Error('Your order is already being sent — please wait a moment.');
+    }
+    inFlightOrderRef.current = true;
 
     const orderHotelId = cart[0].hotelId;
     const orderHotelName = cart[0].hotelName;
@@ -898,7 +977,7 @@ export default function App() {
         hotelId: sanitizeId(orderHotelId),
         hotelName: truncate(orderHotelName, LIMITS.dishNameMax),
         customerName: truncate(payload.customerName, LIMITS.customerNameMax),
-        customerPhone: truncate(payload.customerPhone, LIMITS.phoneMax),
+        customerPhone: normalizedPhone,
         fulfillment: payload.fulfillment,
         deliveryAddress: truncate(payload.deliveryAddress, LIMITS.addressMax),
         deliveryNotes: truncate(payload.deliveryNotes, LIMITS.notesMax),
@@ -917,17 +996,106 @@ export default function App() {
       });
 
       await updateDoc(doc(db, 'users', user.uid), {
-        phone: truncate(payload.customerPhone, LIMITS.phoneMax),
+        phone: normalizedPhone,
         defaultFulfillment: payload.fulfillment,
         updatedAt: serverTimestamp(),
       }).catch(() => {});
 
-      setUserPhone(payload.customerPhone);
+      setUserPhone(normalizedPhone);
+      setUserDefaultFulfillment(payload.fulfillment);
       setCart([]);
       setView('orders');
       showToast(`Order ${orderCode} sent to ${orderHotelName}`);
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, orderDocPath);
+    } finally {
+      inFlightOrderRef.current = false;
+    }
+  };
+
+  const handleUpdateProfile = async (payload: {
+    displayName: string;
+    phone: string;
+    defaultFulfillment: FulfillmentType;
+  }) => {
+    if (!user || !emailVerified) return;
+    const cleanName = truncate(payload.displayName, LIMITS.customerNameMax);
+    const cleanPhone = truncate(payload.phone, LIMITS.phoneMax);
+    const path = `users/${user.uid}`;
+    try {
+      if (user.displayName !== cleanName) {
+        await updateProfile(user, { displayName: cleanName });
+      }
+      await updateDoc(doc(db, 'users', user.uid), {
+        displayName: cleanName,
+        phone: cleanPhone,
+        defaultFulfillment: payload.defaultFulfillment,
+        updatedAt: serverTimestamp(),
+      });
+      setUserPhone(cleanPhone);
+      setUserDefaultFulfillment(payload.defaultFulfillment);
+      setFulfillment(payload.defaultFulfillment);
+      showToast('Profile updated');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  };
+
+  const handleCreatePromotion = async (payload: {
+    code: string;
+    title: string;
+    description: string;
+    discountType: 'percent' | 'fixed_cents';
+    discountValue: number;
+    minOrderCents: number;
+    hotelId: string;
+  }) => {
+    const id = sanitizeId(payload.code.toLowerCase());
+    const path = `promotions/${id}`;
+    try {
+      await setDoc(doc(db, 'promotions', id), {
+        code: payload.code,
+        title: truncate(payload.title, 80),
+        description: truncate(payload.description, 200),
+        discountType: payload.discountType,
+        discountValue: Math.round(payload.discountValue),
+        minOrderCents: Math.max(0, Math.round(payload.minOrderCents)),
+        hotelId: payload.hotelId ? sanitizeId(payload.hotelId) : '',
+        active: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await fetchPromotions();
+      showToast(`Promotion ${payload.code} published`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  };
+
+  const handleTogglePromotionActive = async (promo: PromotionRecord) => {
+    const path = `promotions/${promo.id}`;
+    try {
+      await updateDoc(doc(db, 'promotions', promo.id), {
+        active: !promo.active,
+        updatedAt: serverTimestamp(),
+      });
+      setPromotions((prev) =>
+        prev.map((p) => (p.id === promo.id ? { ...p, active: !p.active } : p)),
+      );
+      showToast(`${promo.code} ${!promo.active ? 'activated' : 'paused'}`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  };
+
+  const handleDeletePromotion = async (promoId: string) => {
+    const path = `promotions/${promoId}`;
+    try {
+      await deleteDoc(doc(db, 'promotions', promoId));
+      setPromotions((prev) => prev.filter((p) => p.id !== promoId));
+      showToast('Promotion removed');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
     }
   };
 
@@ -1303,6 +1471,48 @@ export default function App() {
     }
   };
 
+  const handleDeleteHotel = async (hotel: Hotel) => {
+    if (!isSystemAdmin) {
+      throw new Error('Only the System Admin can delete a hotel.');
+    }
+    try {
+      await deleteHotel(hotel);
+
+      // Revoke and remove any manager logins assigned to this hotel
+      const staffSnap = await getDocs(
+        query(collection(db, 'hotelStaff'), where('hotelId', '==', hotel.id)),
+      );
+      if (!staffSnap.empty) {
+        const staffBatch = writeBatch(db);
+        staffSnap.docs.forEach((d) => staffBatch.delete(d.ref));
+        await staffBatch.commit();
+      }
+      setHotelStaff((prev) => prev.filter((s) => s.hotelId !== hotel.id));
+
+      // Remove menu items belonging to the deleted hotel
+      const menuSnap = await getDocs(
+        query(collection(db, 'menuItems'), where('hotelId', '==', hotel.id)),
+      );
+      if (!menuSnap.empty) {
+        const menuBatch = writeBatch(db);
+        menuSnap.docs.forEach((d) => menuBatch.delete(d.ref));
+        await menuBatch.commit();
+      }
+      setMenu((prev) => prev.filter((d) => d.hotelId !== hotel.id));
+
+      if (selectedHotelId === hotel.id) {
+        setSelectedHotelId('all');
+      }
+      if (adminPreviewHotelId === hotel.id) {
+        setAdminPreviewHotelId('');
+      }
+      showToast(`${hotel.name} deleted along with its logins and menu items`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `hotels/${hotel.id}`);
+      throw error;
+    }
+  };
+
   const handleAddAddress = async (payload: {
     label: string;
     street: string;
@@ -1630,6 +1840,14 @@ export default function App() {
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
+            <NotificationBell
+              userId={user?.uid}
+              role={role}
+              customerOrders={orders}
+              portalOrders={portalOrders}
+              adminOrders={adminOrders}
+              onNavigate={setView}
+            />
             <button
               type="button"
               onClick={() => setCartOpen(true)}
@@ -2172,6 +2390,8 @@ export default function App() {
             emailVerified={emailVerified}
             role={role}
             staffAssignment={staffAssignment}
+            profilePhone={userPhone}
+            defaultFulfillment={userDefaultFulfillment}
             addresses={addresses}
             favoriteDishes={favorites}
             onSignIn={openAuthModal}
@@ -2182,6 +2402,7 @@ export default function App() {
             onResendVerification={handleResendVerification}
             onRefreshVerification={handleRefreshVerification}
             onSignOut={handleSignOut}
+            onUpdateProfile={handleUpdateProfile}
             onNavigate={setView}
             onAddFavoriteToBag={handleAddFavoriteToBag}
             onRemoveFavorite={handleRemoveFavoriteById}
@@ -2195,6 +2416,8 @@ export default function App() {
             hotel={activePortalHotel}
             hotelsSynced={hotelsSynced}
             isSystemAdmin={isSystemAdmin}
+            currentUserId={user?.uid ?? ''}
+            currentUserName={user?.displayName || staffAssignment?.displayName || ''}
             allHotels={hotels}
             onSwitchHotel={setAdminPreviewHotelId}
             orders={portalOrders}
@@ -2204,6 +2427,7 @@ export default function App() {
             onUpdateOrderEta={handleUpdateOrderEta}
             onToggleAvailability={handleToggleAvailability}
             onUpdateHotelMpesa={updateHotelMpesa}
+            onUpdateHotelDetails={updateHotelDetails}
             onAddDish={handleAddDish}
             onUpdateDish={handleUpdateDish}
             onDeleteDish={handleDeleteDish}
@@ -2217,10 +2441,13 @@ export default function App() {
             reviews={reviews}
             menu={menu}
             hotelStaff={hotelStaff}
+            customers={customers}
+            promotions={promotions}
             menuSynced={menuSynced}
             hotelsSynced={hotelsSynced}
             onSeedHotels={seedHotels}
             onSaveHotel={saveHotel}
+            onDeleteHotel={handleDeleteHotel}
             onToggleHotelActive={toggleHotelActive}
             onAdvanceOrder={handleAdvanceOrder}
             onToggleAvailability={handleToggleAvailability}
@@ -2228,6 +2455,9 @@ export default function App() {
             onAssignHotelStaff={handleAssignHotelStaff}
             onToggleStaffActive={handleToggleStaffActive}
             onRemoveHotelStaff={handleRemoveHotelStaff}
+            onCreatePromotion={handleCreatePromotion}
+            onTogglePromotionActive={handleTogglePromotionActive}
+            onDeletePromotion={handleDeletePromotion}
           />
         )}
       </main>

@@ -1,10 +1,21 @@
-import { useState } from 'react';
-import { Pencil, Plus, Trash2, UserPlus } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Download, Pencil, Plus, Trash2, UserPlus } from 'lucide-react';
 import type { Dish } from '../data/defaultMenu';
 import { HOTEL_COVER_PRESETS, type Hotel, type MpesaType } from '../data/hotels';
 import type { HotelSavePayload } from '../hooks/useHotels';
-import { formatMoney, type OrderStatus } from '../lib/validation';
-import type { HotelStaffRecord, OrderRecord, OrderReviewRecord } from '../types';
+import {
+  downloadCsv,
+  formatMoney,
+  type OrderStatus,
+  toJsDate,
+} from '../lib/validation';
+import type {
+  HotelStaffRecord,
+  OrderRecord,
+  OrderReviewRecord,
+  PromotionRecord,
+  UserProfile,
+} from '../types';
 import { StarRatingDisplay } from './StarRating';
 
 interface AdminDashboardViewProps {
@@ -13,10 +24,13 @@ interface AdminDashboardViewProps {
   reviews: OrderReviewRecord[];
   menu: Dish[];
   hotelStaff: HotelStaffRecord[];
+  customers: UserProfile[];
+  promotions: PromotionRecord[];
   menuSynced: boolean;
   hotelsSynced: boolean;
   onSeedHotels: () => Promise<void>;
-  onSaveHotel: (payload: HotelSavePayload, existingHotel?: Hotel) => Promise<void>;
+  onSaveHotel: (payload: HotelSavePayload, existingHotel?: Hotel) => Promise<Hotel>;
+  onDeleteHotel: (hotel: Hotel) => Promise<void>;
   onToggleHotelActive: (hotel: Hotel) => Promise<void>;
   onAdvanceOrder: (orderId: string, nextStatus: OrderStatus) => Promise<void>;
   onToggleAvailability: (dish: Dish) => Promise<void>;
@@ -29,6 +43,17 @@ interface AdminDashboardViewProps {
   }) => Promise<void>;
   onToggleStaffActive: (staff: HotelStaffRecord) => Promise<void>;
   onRemoveHotelStaff: (email: string) => Promise<void>;
+  onCreatePromotion: (payload: {
+    code: string;
+    title: string;
+    description: string;
+    discountType: 'percent' | 'fixed_cents';
+    discountValue: number;
+    minOrderCents: number;
+    hotelId: string;
+  }) => Promise<void>;
+  onTogglePromotionActive: (promo: PromotionRecord) => Promise<void>;
+  onDeletePromotion: (promoId: string) => Promise<void>;
 }
 
 const NEXT_STATUS_MAP: Record<OrderStatus, { next: OrderStatus; label: string } | null> = {
@@ -46,10 +71,13 @@ export function AdminDashboardView({
   reviews,
   menu,
   hotelStaff,
+  customers,
+  promotions,
   menuSynced,
   hotelsSynced,
   onSeedHotels,
   onSaveHotel,
+  onDeleteHotel,
   onToggleHotelActive,
   onAdvanceOrder,
   onToggleAvailability,
@@ -57,14 +85,28 @@ export function AdminDashboardView({
   onAssignHotelStaff,
   onToggleStaffActive,
   onRemoveHotelStaff,
+  onCreatePromotion,
+  onTogglePromotionActive,
+  onDeletePromotion,
 }: AdminDashboardViewProps) {
-  const [tab, setTab] = useState<'restaurants' | 'staff' | 'orders' | 'menus' | 'reviews'>(
-    'restaurants',
-  );
+  const [tab, setTab] = useState<
+    'analytics' | 'restaurants' | 'customers' | 'staff' | 'orders' | 'menus' | 'promotions' | 'reviews'
+  >('analytics');
+  const [analyticsRange, setAnalyticsRange] = useState<'today' | '7d' | '30d' | 'all'>('30d');
   const [filterHotelId, setFilterHotelId] = useState<string>('all');
   const [reviewRatingFilter, setReviewRatingFilter] = useState<'all' | '5' | '4plus' | '3down'>('all');
   const [seeding, setSeeding] = useState(false);
   const [seedingHotels, setSeedingHotels] = useState(false);
+
+  const [promoCode, setPromoCode] = useState('');
+  const [promoTitle, setPromoTitle] = useState('');
+  const [promoDesc, setPromoDesc] = useState('');
+  const [promoType, setPromoType] = useState<'percent' | 'fixed_cents'>('percent');
+  const [promoValue, setPromoValue] = useState('10');
+  const [promoMinOrder, setPromoMinOrder] = useState('1000');
+  const [promoHotelId, setPromoHotelId] = useState('');
+  const [savingPromo, setSavingPromo] = useState(false);
+  const [promoError, setPromoError] = useState('');
 
   const [showHotelForm, setShowHotelForm] = useState(false);
   const [editingHotel, setEditingHotel] = useState<Hotel | null>(null);
@@ -85,6 +127,11 @@ export function AdminDashboardView({
   const [hotelMpesaNumber, setHotelMpesaNumber] = useState('');
   const [hotelMpesaAccount, setHotelMpesaAccount] = useState('');
   const [hotelMpesaName, setHotelMpesaName] = useState('');
+  const [newHotelManagerEmail, setNewHotelManagerEmail] = useState('');
+  const [newHotelManagerName, setNewHotelManagerName] = useState('');
+  const [confirmDeleteHotelId, setConfirmDeleteHotelId] = useState<string | null>(null);
+  const [deletingHotelId, setDeletingHotelId] = useState<string | null>(null);
+  const [hotelListError, setHotelListError] = useState('');
   const [savingHotel, setSavingHotel] = useState(false);
   const [hotelError, setHotelError] = useState('');
 
@@ -98,6 +145,98 @@ export function AdminDashboardView({
   const totalRevenueCents = orders
     .filter((o) => o.status !== 'cancelled')
     .reduce((sum, o) => sum + o.totalCents, 0);
+
+  const rangedOrders = useMemo(() => {
+    if (analyticsRange === 'all') return orders;
+    const now = Date.now();
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const cutoff =
+      analyticsRange === 'today'
+        ? startOfToday.getTime()
+        : analyticsRange === '7d'
+          ? now - 7 * 24 * 60 * 60 * 1000
+          : now - 30 * 24 * 60 * 60 * 1000;
+    return orders.filter((o) => {
+      const dt = toJsDate(o.createdAt);
+      return dt ? dt.getTime() >= cutoff : true;
+    });
+  }, [orders, analyticsRange]);
+
+  const analytics = useMemo(() => {
+    const valid = rangedOrders.filter((o) => o.status !== 'cancelled');
+    const revenueCents = valid.reduce((s, o) => s + o.totalCents, 0);
+    const pendingCount = rangedOrders.filter(
+      (o) => o.status !== 'completed' && o.status !== 'cancelled',
+    ).length;
+    const completedCount = rangedOrders.filter((o) => o.status === 'completed').length;
+    const cancelledCount = rangedOrders.filter((o) => o.status === 'cancelled').length;
+    const avgOrderCents = valid.length > 0 ? Math.round(revenueCents / valid.length) : 0;
+
+    const dishMap = new Map<string, { name: string; qty: number; revenueCents: number }>();
+    const hotelMap = new Map<string, { id: string; name: string; orders: number; revenueCents: number }>();
+    const dayMap = new Map<string, { label: string; sortKey: string; revenueCents: number; count: number }>();
+
+    for (const order of valid) {
+      const hid = order.hotelId || 'unknown';
+      const hEntry = hotelMap.get(hid) ?? {
+        id: hid,
+        name: order.hotelName || hid,
+        orders: 0,
+        revenueCents: 0,
+      };
+      hEntry.orders += 1;
+      hEntry.revenueCents += order.totalCents;
+      hotelMap.set(hid, hEntry);
+
+      for (const item of order.items) {
+        const dEntry = dishMap.get(item.name) ?? { name: item.name, qty: 0, revenueCents: 0 };
+        dEntry.qty += item.qty;
+        dEntry.revenueCents += item.unitPriceCents * item.qty;
+        dishMap.set(item.name, dEntry);
+      }
+
+      const dt = toJsDate(order.createdAt);
+      if (dt) {
+        const sortKey = dt.toISOString().slice(0, 10);
+        const label = dt.toLocaleDateString('en-KE', { month: 'short', day: 'numeric' });
+        const dayEntry = dayMap.get(sortKey) ?? { label, sortKey, revenueCents: 0, count: 0 };
+        dayEntry.revenueCents += order.totalCents;
+        dayEntry.count += 1;
+        dayMap.set(sortKey, dayEntry);
+      }
+    }
+
+    const dailyTrend = Array.from(dayMap.values())
+      .sort((a, b) => a.sortKey.localeCompare(b.sortKey))
+      .slice(-10);
+    const maxDayRevenue = Math.max(1, ...dailyTrend.map((d) => d.revenueCents));
+
+    return {
+      totalOrders: rangedOrders.length,
+      pendingCount,
+      completedCount,
+      cancelledCount,
+      revenueCents,
+      avgOrderCents,
+      topDishes: Array.from(dishMap.values()).sort((a, b) => b.revenueCents - a.revenueCents).slice(0, 8),
+      hotelPerf: Array.from(hotelMap.values()).sort((a, b) => b.revenueCents - a.revenueCents),
+      dailyTrend,
+      maxDayRevenue,
+    };
+  }, [rangedOrders]);
+
+  const customerStats = useMemo(() => {
+    const map = new Map<string, { orderCount: number; spendCents: number }>();
+    for (const o of orders) {
+      if (o.status === 'cancelled') continue;
+      const cur = map.get(o.userId) ?? { orderCount: 0, spendCents: 0 };
+      cur.orderCount += 1;
+      cur.spendCents += o.totalCents;
+      map.set(o.userId, cur);
+    }
+    return map;
+  }, [orders]);
 
   const visibleOrders =
     filterHotelId === 'all' ? orders : orders.filter((o) => o.hotelId === filterHotelId);
@@ -158,6 +297,8 @@ export function AdminDashboardView({
     setHotelMpesaNumber('');
     setHotelMpesaAccount('');
     setHotelMpesaName('');
+    setNewHotelManagerEmail('');
+    setNewHotelManagerName('');
     setHotelError('');
   };
 
@@ -220,9 +361,16 @@ export function AdminDashboardView({
       return;
     }
 
+    const cleanManagerEmail = newHotelManagerEmail.trim().toLowerCase();
+    const cleanManagerName = newHotelManagerName.trim();
+    if (!editingHotel && cleanManagerEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanManagerEmail)) {
+      setHotelError('Enter a valid Google email for the manager login, or leave it blank.');
+      return;
+    }
+
     setSavingHotel(true);
     try {
-      await onSaveHotel(
+      const savedHotel = await onSaveHotel(
         {
           name: hotelName.trim(),
           area: hotelArea.trim(),
@@ -245,12 +393,33 @@ export function AdminDashboardView({
         },
         editingHotel ?? undefined,
       );
+      if (!editingHotel && cleanManagerEmail) {
+        await onAssignHotelStaff({
+          email: cleanManagerEmail,
+          displayName: cleanManagerName || `${savedHotel.name} Manager`,
+          hotelId: savedHotel.id,
+          hotelName: savedHotel.name,
+        });
+      }
       resetHotelForm();
       setShowHotelForm(false);
     } catch {
       setHotelError('Could not save restaurant right now. Please try again.');
     } finally {
       setSavingHotel(false);
+    }
+  };
+
+  const handleConfirmDeleteHotel = async (hotel: Hotel) => {
+    setHotelListError('');
+    setDeletingHotelId(hotel.id);
+    try {
+      await onDeleteHotel(hotel);
+      setConfirmDeleteHotelId(null);
+    } catch {
+      setHotelListError(`Could not delete ${hotel.name} right now. Please try again.`);
+    } finally {
+      setDeletingHotelId(null);
     }
   };
 
@@ -288,6 +457,76 @@ export function AdminDashboardView({
     }
   };
 
+  const handleSavePromotion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPromoError('');
+    const code = promoCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    const title = promoTitle.trim();
+    const val = Number(promoValue);
+    const minOrderSh = Number(promoMinOrder);
+
+    if (!/^[A-Z0-9_-]{3,24}$/.test(code)) {
+      setPromoError('Code must be 3–24 uppercase letters, numbers, dashes, or underscores.');
+      return;
+    }
+    if (title.length < 2) {
+      setPromoError('Enter a short promotion title.');
+      return;
+    }
+    if (!Number.isFinite(val) || val < 1 || (promoType === 'percent' && val > 80)) {
+      setPromoError(
+        promoType === 'percent'
+          ? 'Percentage discount must be between 1% and 80%.'
+          : 'Flat discount must be at least KSh 1.',
+      );
+      return;
+    }
+    if (!Number.isFinite(minOrderSh) || minOrderSh < 0) {
+      setPromoError('Minimum order must be 0 or greater.');
+      return;
+    }
+    setSavingPromo(true);
+    try {
+      await onCreatePromotion({
+        code,
+        title,
+        description: promoDesc.trim().slice(0, 200),
+        discountType: promoType,
+        discountValue: promoType === 'percent' ? Math.round(val) : Math.round(val * 100),
+        minOrderCents: Math.round(minOrderSh * 100),
+        hotelId: promoHotelId,
+      });
+      setPromoCode('');
+      setPromoTitle('');
+      setPromoDesc('');
+      setPromoValue('10');
+      setPromoMinOrder('1000');
+      setPromoHotelId('');
+    } catch {
+      setPromoError('Could not save promotion right now.');
+    } finally {
+      setSavingPromo(false);
+    }
+  };
+
+  const handleExportAdminCsv = () => {
+    downloadCsv(
+      `cravio-platform-orders-${analyticsRange}.csv`,
+      ['Order Code', 'Date', 'Restaurant', 'Customer', 'Phone', 'Fulfillment', 'Payment', 'Status', 'Total (KSh)'],
+      rangedOrders.map((o) => [
+        o.orderCode,
+        toJsDate(o.createdAt)?.toISOString() ?? '',
+        o.hotelName || o.hotelId || '',
+        o.customerName,
+        o.customerPhone,
+        o.fulfillment,
+        o.paymentMethod,
+        o.status,
+        Math.round(o.totalCents / 100),
+      ]),
+    );
+  };
+
   return (
     <section className="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4 pb-6 border-b border-[#E5E1D8]">
@@ -321,51 +560,29 @@ export function AdminDashboardView({
           )}
 
           <div className="inline-flex flex-wrap p-1 rounded-lg bg-[#F2EFEA]">
-            <button
-              type="button"
-              onClick={() => setTab('restaurants')}
-              className={`min-h-[36px] px-3.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                tab === 'restaurants' ? 'bg-white text-[#171614] shadow-xs' : 'text-[#5C5852]'
-              }`}
-            >
-              Restaurants ({hotels.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('staff')}
-              className={`min-h-[36px] px-3.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                tab === 'staff' ? 'bg-white text-[#171614] shadow-xs' : 'text-[#5C5852]'
-              }`}
-            >
-              Staff
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('orders')}
-              className={`min-h-[36px] px-3.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                tab === 'orders' ? 'bg-white text-[#171614] shadow-xs' : 'text-[#5C5852]'
-              }`}
-            >
-              Orders ({activeOrders.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('menus')}
-              className={`min-h-[36px] px-3.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                tab === 'menus' ? 'bg-white text-[#171614] shadow-xs' : 'text-[#5C5852]'
-              }`}
-            >
-              Menus
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('reviews')}
-              className={`min-h-[36px] px-3.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                tab === 'reviews' ? 'bg-white text-[#171614] shadow-xs' : 'text-[#5C5852]'
-              }`}
-            >
-              Reviews ({reviews.length})
-            </button>
+            {(
+              [
+                { key: 'analytics', label: 'Analytics' },
+                { key: 'restaurants', label: `Restaurants (${hotels.length})` },
+                { key: 'customers', label: `Customers (${customers.length})` },
+                { key: 'staff', label: 'Staff' },
+                { key: 'orders', label: `Orders (${activeOrders.length})` },
+                { key: 'menus', label: 'Menus' },
+                { key: 'promotions', label: `Promotions (${promotions.length})` },
+                { key: 'reviews', label: `Reviews (${reviews.length})` },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => setTab(opt.key)}
+                className={`min-h-[36px] px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                  tab === opt.key ? 'bg-white text-[#171614] shadow-xs' : 'text-[#5C5852]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
         </div>
       </div>
@@ -398,11 +615,395 @@ export function AdminDashboardView({
         </div>
       </div>
 
+      {tab === 'analytics' && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex p-1 rounded-lg bg-[#F2EFEA]">
+              {(
+                [
+                  { key: 'today', label: 'Today' },
+                  { key: '7d', label: '7 days' },
+                  { key: '30d', label: '30 days' },
+                  { key: 'all', label: 'All time' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setAnalyticsRange(opt.key)}
+                  className={`min-h-[34px] px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    analyticsRange === opt.key
+                      ? 'bg-white text-[#171614] shadow-xs'
+                      : 'text-[#5C5852]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              disabled={rangedOrders.length === 0}
+              onClick={handleExportAdminCsv}
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-lg border border-[#E5E1D8] bg-white text-xs font-medium text-[#171614] hover:bg-[#F2EFEA] disabled:opacity-50 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Download CSV report</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white border border-[#E5E1D8] rounded-xl p-4">
+              <p className="text-xs text-[#807A71]">Range revenue</p>
+              <p className="mt-1 text-2xl font-semibold text-[#171614] tabular-nums">
+                {formatMoney(analytics.revenueCents)}
+              </p>
+              <p className="text-[11px] text-[#5C5852] tabular-nums">
+                Avg. {formatMoney(analytics.avgOrderCents)} / order
+              </p>
+            </div>
+            <div className="bg-white border border-[#E5E1D8] rounded-xl p-4">
+              <p className="text-xs text-[#807A71]">Orders breakdown</p>
+              <p className="mt-1 text-2xl font-semibold text-[#171614] tabular-nums">
+                {analytics.totalOrders}
+              </p>
+              <p className="text-[11px] text-[#5C5852] tabular-nums">
+                {analytics.pendingCount} pending · {analytics.completedCount} done · {analytics.cancelledCount} cancelled
+              </p>
+            </div>
+            <div className="bg-white border border-[#E5E1D8] rounded-xl p-4">
+              <p className="text-xs text-[#807A71]">Customers</p>
+              <p className="mt-1 text-2xl font-semibold text-[#171614] tabular-nums">
+                {customers.length}
+              </p>
+              <p className="text-[11px] text-[#5C5852]">Verified accounts</p>
+            </div>
+            <div className="bg-white border border-[#E5E1D8] rounded-xl p-4">
+              <p className="text-xs text-[#807A71]">Active restaurants</p>
+              <p className="mt-1 text-2xl font-semibold text-[#171614] tabular-nums">
+                {hotels.filter((h) => h.active !== false).length} / {hotels.length}
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-white border border-[#E5E1D8] rounded-2xl p-5 space-y-4">
+            <h2 className="font-display text-lg font-semibold text-[#171614]">Revenue trend</h2>
+            {analytics.dailyTrend.length === 0 ? (
+              <p className="text-sm text-[#5C5852]">No orders in this period yet.</p>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-3 items-end pt-2">
+                {analytics.dailyTrend.map((day) => {
+                  const pct = Math.max(8, Math.round((day.revenueCents / analytics.maxDayRevenue) * 100));
+                  return (
+                    <div key={day.sortKey} className="flex flex-col items-center gap-1.5 min-w-0">
+                      <span className="text-[10px] font-medium text-[#5C5852] tabular-nums truncate max-w-full">
+                        {formatMoney(day.revenueCents).replace('KSh ', '')}
+                      </span>
+                      <div className="w-full h-28 bg-[#F2EFEA] rounded-lg flex items-end overflow-hidden">
+                        <div
+                          className="w-full bg-[#2D4F3C] rounded-t-md transition-all"
+                          style={{ height: `${pct}%` }}
+                          title={`${day.label}: ${formatMoney(day.revenueCents)} (${day.count} orders)`}
+                        />
+                      </div>
+                      <span className="text-[10px] text-[#807A71] truncate max-w-full">
+                        {day.label}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-white border border-[#E5E1D8] rounded-2xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-[#E5E1D8]">
+                <h2 className="font-display text-lg font-semibold text-[#171614]">
+                  Restaurant performance
+                </h2>
+              </div>
+              {analytics.hotelPerf.length === 0 ? (
+                <p className="p-6 text-sm text-[#5C5852]">No sales data yet.</p>
+              ) : (
+                <ul className="divide-y divide-[#E5E1D8]">
+                  {analytics.hotelPerf.map((hp) => (
+                    <li key={hp.id} className="px-5 py-3.5 flex items-center justify-between gap-3 text-sm">
+                      <span className="font-medium text-[#171614] truncate">{hp.name}</span>
+                      <span className="text-xs text-[#5C5852] tabular-nums shrink-0">
+                        {hp.orders} orders ·{' '}
+                        <strong className="text-[#171614]">{formatMoney(hp.revenueCents)}</strong>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="bg-white border border-[#E5E1D8] rounded-2xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-[#E5E1D8]">
+                <h2 className="font-display text-lg font-semibold text-[#171614]">
+                  Best-selling dishes
+                </h2>
+              </div>
+              {analytics.topDishes.length === 0 ? (
+                <p className="p-6 text-sm text-[#5C5852]">No dish sales recorded yet.</p>
+              ) : (
+                <ul className="divide-y divide-[#E5E1D8]">
+                  {analytics.topDishes.map((d, idx) => (
+                    <li key={d.name} className="px-5 py-3.5 flex items-center justify-between gap-3 text-sm">
+                      <span className="truncate">
+                        <span className="text-xs font-mono text-[#807A71] mr-2 tabular-nums">
+                          {idx + 1}.
+                        </span>
+                        <span className="font-medium text-[#171614]">{d.name}</span>
+                      </span>
+                      <span className="text-xs text-[#5C5852] tabular-nums shrink-0">
+                        {d.qty} sold ·{' '}
+                        <strong className="text-[#171614]">{formatMoney(d.revenueCents)}</strong>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'customers' && (
+        <div className="bg-white border border-[#E5E1D8] rounded-2xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#E5E1D8] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-xl font-semibold text-[#171614]">
+                Registered customers
+              </h2>
+              <p className="text-xs text-[#5C5852]">
+                Verified customer profiles synced from Firestore.
+              </p>
+            </div>
+            <span className="text-xs font-medium text-[#807A71] tabular-nums">
+              {customers.length} total
+            </span>
+          </div>
+          {customers.length === 0 ? (
+            <div className="p-8 text-center text-sm text-[#5C5852]">
+              No customer profiles found yet.
+            </div>
+          ) : (
+            <ul className="divide-y divide-[#E5E1D8]">
+              {customers.map((c) => {
+                const stats = customerStats.get(c.uid) ?? { orderCount: 0, spendCents: 0 };
+                return (
+                  <li key={c.uid} className="p-4 sm:px-6 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[#171614] truncate">{c.displayName}</p>
+                      <p className="text-xs text-[#5C5852] truncate tabular-nums">
+                        {c.email}
+                        {c.phone ? ` · ${c.phone}` : ''}
+                      </p>
+                    </div>
+                    <div className="text-right text-xs text-[#5C5852] tabular-nums shrink-0">
+                      <p className="font-semibold text-[#171614]">{formatMoney(stats.spendCents)}</p>
+                      <p>
+                        {stats.orderCount} order{stats.orderCount === 1 ? '' : 's'} · {c.defaultFulfillment}
+                      </p>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {tab === 'promotions' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={handleSavePromotion}
+            className="lg:col-span-5 bg-white border border-[#E5E1D8] rounded-2xl p-5 space-y-4"
+          >
+            <div>
+              <h2 className="font-display text-xl font-semibold text-[#171614]">
+                Create promotion
+              </h2>
+              <p className="mt-1 text-xs text-[#5C5852]">
+                Publish Cravio promotional offers stored in Firestore. Server-side validation is required before automatic checkout discounts apply to real money orders.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-[#5C5852] mb-1">Promo code</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={24}
+                  value={promoCode}
+                  onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
+                  placeholder="NYERI10"
+                  className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm font-mono uppercase"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#5C5852] mb-1">Type</label>
+                <select
+                  value={promoType}
+                  onChange={(e) => setPromoType(e.target.value as 'percent' | 'fixed_cents')}
+                  className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm"
+                >
+                  <option value="percent">% Off (max 80%)</option>
+                  <option value="fixed_cents">Flat KSh Off</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#5C5852] mb-1">Offer title</label>
+              <input
+                type="text"
+                required
+                maxLength={80}
+                value={promoTitle}
+                onChange={(e) => setPromoTitle(e.target.value)}
+                placeholder="10% off first Nyeri order"
+                className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-[#5C5852] mb-1">
+                  {promoType === 'percent' ? 'Discount (%)' : 'Discount (KSh)'}
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={promoType === 'percent' ? 80 : 5000}
+                  required
+                  value={promoValue}
+                  onChange={(e) => setPromoValue(e.target.value)}
+                  className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#5C5852] mb-1">
+                  Min order (KSh)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={promoMinOrder}
+                  onChange={(e) => setPromoMinOrder(e.target.value)}
+                  className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm tabular-nums"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#5C5852] mb-1">
+                Restaurant scope
+              </label>
+              <select
+                value={promoHotelId}
+                onChange={(e) => setPromoHotelId(e.target.value)}
+                className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm"
+              >
+                <option value="">All Cravio restaurants</option>
+                {hotels.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#5C5852] mb-1">
+                Short note (optional)
+              </label>
+              <input
+                type="text"
+                maxLength={200}
+                value={promoDesc}
+                onChange={(e) => setPromoDesc(e.target.value)}
+                placeholder="Valid on delivery and pickup orders"
+                className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm"
+              />
+            </div>
+            {promoError && <p className="text-xs text-[#9E2A2B]">{promoError}</p>}
+            <button
+              type="submit"
+              disabled={savingPromo}
+              className="w-full min-h-[42px] rounded-lg bg-[#2D4F3C] text-white text-xs font-medium hover:bg-[#233E2F] disabled:opacity-60"
+            >
+              {savingPromo ? 'Publishing...' : 'Save promotion'}
+            </button>
+          </form>
+
+          <div className="lg:col-span-7 bg-white border border-[#E5E1D8] rounded-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E5E1D8]">
+              <h2 className="font-display text-xl font-semibold text-[#171614]">
+                Published promotions
+              </h2>
+            </div>
+            {promotions.length === 0 ? (
+              <div className="p-8 text-center text-sm text-[#5C5852]">
+                No promotions created yet.
+              </div>
+            ) : (
+              <ul className="divide-y divide-[#E5E1D8]">
+                {promotions.map((promo) => (
+                  <li
+                    key={promo.id}
+                    className="p-4 sm:px-5 flex flex-wrap items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[#171614]">
+                        <span className="font-mono text-[#2D4F3C] mr-2">{promo.code}</span>
+                        {promo.title}
+                      </p>
+                      <p className="text-xs text-[#5C5852] tabular-nums">
+                        {promo.discountType === 'percent'
+                          ? `${promo.discountValue}% off`
+                          : `${formatMoney(promo.discountValue)} off`}{' '}
+                        · Min {formatMoney(promo.minOrderCents)}
+                        {promo.hotelId
+                          ? ` · ${hotels.find((h) => h.id === promo.hotelId)?.name || promo.hotelId}`
+                          : ' · All restaurants'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onTogglePromotionActive(promo)}
+                        className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium ${
+                          promo.active
+                            ? 'border-[#2D4F3C] bg-[#EAF0EC] text-[#2D4F3C]'
+                            : 'border-[#E5E1D8] bg-[#FAF9F7] text-[#5C5852]'
+                        }`}
+                      >
+                        {promo.active ? 'Active' : 'Paused'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeletePromotion(promo.id)}
+                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#807A71] hover:text-[#9E2A2B] hover:bg-[#FAF9F7]"
+                        aria-label={`Delete promotion ${promo.code}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+
       {tab === 'restaurants' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-[#5C5852]">
-              Manage Nyeri County restaurants stored in Firestore. Deactivated restaurants are hidden from diners without deleting historical orders.
+              Only the System Admin can add, edit, deactivate, or delete hotels, and issue their manager logins. Deleting a hotel revokes its logins and removes its menu items while preserving past orders.
             </p>
             <button
               type="button"
@@ -685,6 +1286,46 @@ export function AdminDashboardView({
                 </div>
               </div>
 
+              {!editingHotel && (
+                <div className="pt-3 border-t border-[#E5E1D8] space-y-3">
+                  <div>
+                    <p className="text-xs font-semibold text-[#171614]">
+                      Issue hotel manager login (optional)
+                    </p>
+                    <p className="text-[11px] text-[#807A71]">
+                      Hotels can only get logins from the System Admin. Assign a Google email now, or later under Hotel Logins.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-[#5C5852] mb-1">
+                        Manager Google email
+                      </label>
+                      <input
+                        type="email"
+                        value={newHotelManagerEmail}
+                        onChange={(e) => setNewHotelManagerEmail(e.target.value)}
+                        placeholder="manager@example.com"
+                        className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#5C5852] mb-1">
+                        Manager name
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={80}
+                        value={newHotelManagerName}
+                        onChange={(e) => setNewHotelManagerName(e.target.value)}
+                        placeholder="Peter Mwangi"
+                        className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {hotelError && <p className="text-xs text-[#9E2A2B]">{hotelError}</p>}
 
               <div className="flex items-center gap-2 pt-1">
@@ -713,64 +1354,121 @@ export function AdminDashboardView({
             </form>
           )}
 
+          {hotelListError && (
+            <p className="text-xs text-[#9E2A2B] font-medium" role="alert">
+              {hotelListError}
+            </p>
+          )}
+
           <div className="bg-white border border-[#E5E1D8] rounded-2xl overflow-hidden divide-y divide-[#E5E1D8]">
-            {hotels.map((hotel) => {
-              const isActive = hotel.active !== false;
-              return (
-                <div
-                  key={hotel.id}
-                  className="p-4 sm:px-6 flex flex-wrap items-center justify-between gap-3"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    {hotel.coverImage ? (
-                      <img
-                        src={hotel.coverImage}
-                        alt={hotel.name}
-                        className="w-16 h-12 rounded-lg object-cover bg-[#EAE5DC] shrink-0"
-                      />
-                    ) : null}
-                    <div className="min-w-0">
-                      <h3 className="text-sm font-semibold text-[#171614] truncate">
-                        {hotel.name}{' '}
-                        {!isActive && (
-                          <span className="text-xs font-normal text-[#9E2A2B]">· Inactive</span>
-                        )}
-                      </h3>
-                      <p className="text-xs text-[#5C5852] tabular-nums truncate">
-                        {hotel.area} · {hotel.cuisine} · {formatMoney(hotel.deliveryFeeCents)} fee
-                        {hotel.mpesaType && hotel.mpesaNumber ? (
-                          <span className="font-medium text-[#2D4F3C]">
-                            {' '}
-                            · {hotel.mpesaType === 'paybill' ? 'Paybill' : 'Till'} {hotel.mpesaNumber}
+            {hotels.length === 0 ? (
+              <div className="p-8 text-center text-sm text-[#5C5852]">
+                No hotels added yet. Click &ldquo;Add restaurant&rdquo; to add one.
+              </div>
+            ) : (
+              hotels.map((hotel) => {
+                const isActive = hotel.active !== false;
+                const loginCount = hotelStaff.filter((s) => s.hotelId === hotel.id).length;
+                const dishCount = menu.filter((d) => d.hotelId === hotel.id).length;
+                const confirmingDelete = confirmDeleteHotelId === hotel.id;
+                const deleting = deletingHotelId === hotel.id;
+                return (
+                  <div
+                    key={hotel.id}
+                    className="p-4 sm:px-6 flex flex-wrap items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      {hotel.coverImage ? (
+                        <img
+                          src={hotel.coverImage}
+                          alt={hotel.name}
+                          className="w-16 h-12 rounded-lg object-cover bg-[#EAE5DC] shrink-0"
+                        />
+                      ) : null}
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-semibold text-[#171614] truncate">
+                          {hotel.name}{' '}
+                          {!isActive && (
+                            <span className="text-xs font-normal text-[#9E2A2B]">· Inactive</span>
+                          )}
+                        </h3>
+                        <p className="text-xs text-[#5C5852] tabular-nums truncate">
+                          {hotel.area} · {hotel.cuisine} · {formatMoney(hotel.deliveryFeeCents)} fee
+                          {' · '}
+                          {loginCount} login{loginCount === 1 ? '' : 's'}
+                          {' · '}
+                          {dishCount} dish{dishCount === 1 ? '' : 'es'}
+                          {hotel.mpesaType && hotel.mpesaNumber ? (
+                            <span className="font-medium text-[#2D4F3C]">
+                              {' '}
+                              · {hotel.mpesaType === 'paybill' ? 'Paybill' : 'Till'} {hotel.mpesaNumber}
+                            </span>
+                          ) : null}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {confirmingDelete ? (
+                        <>
+                          <span className="text-xs text-[#9E2A2B] font-medium">
+                            Delete hotel, {loginCount} login{loginCount === 1 ? '' : 's'} &amp; {dishCount} dish{dishCount === 1 ? '' : 'es'}?
                           </span>
-                        ) : null}
-                      </p>
+                          <button
+                            type="button"
+                            disabled={deleting}
+                            onClick={() => void handleConfirmDeleteHotel(hotel)}
+                            className="min-h-[38px] px-3 rounded-lg bg-[#9E2A2B] text-white text-xs font-medium hover:bg-[#822122] disabled:opacity-60 transition-colors whitespace-nowrap"
+                          >
+                            {deleting ? 'Deleting...' : 'Confirm delete'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deleting}
+                            onClick={() => setConfirmDeleteHotelId(null)}
+                            className="min-h-[38px] px-3 rounded-lg border border-[#E5E1D8] text-xs text-[#5C5852] hover:bg-[#F2EFEA] transition-colors"
+                          >
+                            Keep
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditHotel(hotel)}
+                            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-[#E5E1D8] text-[#5C5852] hover:text-[#171614] hover:bg-[#F2EFEA]"
+                            aria-label={`Edit ${hotel.name}`}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onToggleHotelActive(hotel)}
+                            className={`min-h-[40px] px-3.5 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${
+                              isActive
+                                ? 'border-[#2D4F3C] bg-[#EAF0EC] text-[#2D4F3C] hover:bg-[#dce6df]'
+                                : 'border-[#E5E1D8] bg-[#FAF9F7] text-[#5C5852] hover:bg-[#F2EFEA]'
+                            }`}
+                          >
+                            {isActive ? 'Active' : 'Reactivate'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHotelListError('');
+                              setConfirmDeleteHotelId(hotel.id);
+                            }}
+                            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-[#E5E1D8] text-[#807A71] hover:text-[#9E2A2B] hover:border-[#9E2A2B]/30 hover:bg-[#FDF2F2] transition-colors"
+                            aria-label={`Delete ${hotel.name}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => openEditHotel(hotel)}
-                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-[#E5E1D8] text-[#5C5852] hover:text-[#171614] hover:bg-[#F2EFEA]"
-                      aria-label={`Edit ${hotel.name}`}
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onToggleHotelActive(hotel)}
-                      className={`min-h-[40px] px-3.5 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${
-                        isActive
-                          ? 'border-[#2D4F3C] bg-[#EAF0EC] text-[#2D4F3C] hover:bg-[#dce6df]'
-                          : 'border-[#E5E1D8] bg-[#FAF9F7] text-[#5C5852] hover:bg-[#F2EFEA]'
-                      }`}
-                    >
-                      {isActive ? 'Active' : 'Reactivate'}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         </div>
       )}
@@ -786,7 +1484,7 @@ export function AdminDashboardView({
                 Create restaurant account
               </h2>
               <p className="mt-1 text-xs text-[#5C5852] leading-relaxed">
-                Only a System Admin can create restaurant accounts. Enter a manager&apos;s Google email to unlock the Hotel Portal for their hotel only, where they can add and manage their own foods.
+                Hotels cannot self-register. Only the System Admin can issue, pause, or revoke hotel manager logins. Enter a manager&apos;s Google email to unlock the Hotel Portal for their hotel only.
               </p>
             </div>
 

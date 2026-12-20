@@ -75,4 +75,74 @@ export function sanitizeId(raw: string): string {
   return cleaned || `id-${Date.now()}`;
 }
 
+export function normalizeKenyanPhone(raw: string): string {
+  const cleaned = raw.trim().replace(/[\s\-()]/g, '');
+  if (!cleaned) return '';
+  if (/^\+254[17]\d{8}$/.test(cleaned)) return cleaned;
+  if (/^254[17]\d{8}$/.test(cleaned)) return `+${cleaned}`;
+  if (/^0[17]\d{8}$/.test(cleaned)) return `+254${cleaned.slice(1)}`;
+  if (/^[17]\d{8}$/.test(cleaned)) return `+254${cleaned}`;
+  return cleaned;
+}
+
+export function isValidKenyanPhone(raw: string): boolean {
+  const normalized = normalizeKenyanPhone(raw);
+  return /^\+254[17]\d{8}$/.test(normalized);
+}
+
+export function isSafeUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function escapeCsvCell(value: unknown): string {
+  let str = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
+export function downloadCsv(filename: string, headers: string[], rows: Array<Array<unknown>>): void {
+  const lines = [
+    headers.map(escapeCsvCell).join(','),
+    ...rows.map((row) => row.map(escapeCsvCell).join(',')),
+  ];
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.setAttribute('href', url);
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function toJsDate(value: unknown): Date | null {
+  if (!value) return null;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+  const asObj = value as { toDate?: () => Date; seconds?: number };
+  if (typeof asObj.toDate === 'function') {
+    try {
+      const d = asObj.toDate();
+      return Number.isNaN(d.getTime()) ? null : d;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof asObj.seconds === 'number') {
+    const d = new Date(asObj.seconds * 1000);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return null;
+}
+
 export const ADMIN_EMAIL = 'hirammarkkaranja@gmail.com';

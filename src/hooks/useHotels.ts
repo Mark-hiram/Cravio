@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
+  deleteDoc,
   doc,
   getDocs,
   limit,
@@ -239,7 +240,7 @@ export function useHotels(options?: {
   }, [authReady, isSystemAdmin, hotelsLoaded, hotelsSynced, seedHotels]);
 
   const saveHotel = useCallback(
-    async (payload: HotelSavePayload, existingHotel?: Hotel) => {
+    async (payload: HotelSavePayload, existingHotel?: Hotel): Promise<Hotel> => {
       const rawId =
         existingHotel?.id ??
         payload.id ??
@@ -277,8 +278,10 @@ export function useHotels(options?: {
             mpesaName: fields.mpesaName,
             updatedAt: serverTimestamp(),
           });
-          setHotels((prev) => prev.map((h) => (h.id === id ? { ...h, ...fields } : h)));
+          const merged = { ...existingHotel, ...fields };
+          setHotels((prev) => prev.map((h) => (h.id === id ? merged : h)));
           onToast?.(`${fields.name} updated`);
+          return merged;
         } else {
           await setDoc(doc(db, 'hotels', id), {
             ...fields,
@@ -288,6 +291,7 @@ export function useHotels(options?: {
           setHotels((prev) => [...prev.filter((h) => h.id !== id), fields]);
           setHotelsSynced(true);
           onToast?.(`${fields.name} added`);
+          return fields;
         }
       } catch (error) {
         handleFirestoreError(
@@ -295,6 +299,7 @@ export function useHotels(options?: {
           existingHotel ? OperationType.UPDATE : OperationType.CREATE,
           path,
         );
+        throw error;
       }
     },
     [hotels.length, onToast],
@@ -328,6 +333,40 @@ export function useHotels(options?: {
     [onToast],
   );
 
+  const updateHotelDetails = useCallback(
+    async (
+      hotel: Hotel,
+      payload: {
+        description: string;
+        hours: string;
+        deliveryMinutes: string;
+        pickupMinutes: number;
+      },
+    ) => {
+      const updates = {
+        description: truncate(payload.description, 280),
+        hours: truncate(payload.hours, 60),
+        deliveryMinutes: truncate(payload.deliveryMinutes, 32),
+        pickupMinutes: Math.max(1, Math.min(180, Math.round(payload.pickupMinutes))),
+      };
+      const path = `hotels/${hotel.id}`;
+      try {
+        await updateDoc(doc(db, 'hotels', hotel.id), {
+          ...updates,
+          updatedAt: serverTimestamp(),
+        });
+        setHotels((prev) =>
+          prev.map((h) => (h.id === hotel.id ? { ...h, ...updates } : h)),
+        );
+        onToast?.(`Updated operating details for ${hotel.name}`);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+        throw error;
+      }
+    },
+    [onToast],
+  );
+
   const toggleHotelActive = useCallback(
     async (hotel: Hotel) => {
       const nextActive = hotel.active === false;
@@ -352,6 +391,20 @@ export function useHotels(options?: {
     [hotelsSynced, seedHotels, onToast],
   );
 
+  const deleteHotel = useCallback(
+    async (hotel: Hotel) => {
+      const path = `hotels/${hotel.id}`;
+      try {
+        await deleteDoc(doc(db, 'hotels', hotel.id));
+        setHotels((prev) => prev.filter((h) => h.id !== hotel.id));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, path);
+        throw error;
+      }
+    },
+    [],
+  );
+
   const activeHotels = useMemo(() => hotels.filter((h) => h.active !== false), [hotels]);
 
   const getHotelById = useCallback(
@@ -372,7 +425,9 @@ export function useHotels(options?: {
     refreshHotels: loadHotels,
     seedHotels,
     saveHotel,
+    deleteHotel,
     updateHotelMpesa,
+    updateHotelDetails,
     toggleHotelActive,
   };
 }
