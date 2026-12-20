@@ -75,7 +75,9 @@ service cloud.firestore {
           'id', 'name', 'area', 'address', 'cuisine', 'description',
           'deliveryMinutes', 'pickupMinutes', 'deliveryFeeCents',
           'freeDeliveryThresholdCents', 'hours', 'coverImage',
-          'lat', 'lng', 'active', 'sortOrder', 'createdAt', 'updatedAt'
+          'lat', 'lng', 'active', 'sortOrder',
+          'mpesaType', 'mpesaNumber', 'mpesaAccount', 'mpesaName',
+          'createdAt', 'updatedAt'
         ]) &&
         data.id is string && data.id == hotelId && isValidId(data.id) &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
@@ -94,6 +96,10 @@ service cloud.firestore {
         data.lng is number && data.lng >= -180 && data.lng <= 180 &&
         data.active is bool &&
         data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+        (!('mpesaType' in data) || data.mpesaType in ['', 'paybill', 'till']) &&
+        (!('mpesaNumber' in data) || (data.mpesaNumber is string && data.mpesaNumber.size() <= 12 && (data.mpesaNumber == '' || data.mpesaNumber.matches('^[0-9]{5,12}$')))) &&
+        isValidOptionalString(data, 'mpesaAccount', 40) &&
+        isValidOptionalString(data, 'mpesaName', 80) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -282,7 +288,8 @@ service cloud.firestore {
 
     // ---- Collection Rules ----
     match /hotels/{hotelId} {
-      // Public restaurant directory (zero PII); admin-only writes, soft-deactivate only (no delete)
+      // Public restaurant directory (zero PII); admins manage all fields, active hotel managers
+      // may only update M-Pesa Paybill/Till fields for their own assigned hotelId (no delete).
       allow get: if isValidId(hotelId);
       allow list: if true;
 
@@ -292,18 +299,30 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
-      allow update: if isAdmin() &&
-        isValidId(hotelId) &&
+      allow update: if isValidId(hotelId) &&
         isValidHotel(incoming(), hotelId) &&
         incoming().id == existing().id &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'area', 'address', 'cuisine', 'description',
-          'deliveryMinutes', 'pickupMinutes', 'deliveryFeeCents',
-          'freeDeliveryThresholdCents', 'hours', 'coverImage',
-          'lat', 'lng', 'active', 'sortOrder', 'updatedAt'
-        ]);
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'area', 'address', 'cuisine', 'description',
+              'deliveryMinutes', 'pickupMinutes', 'deliveryFeeCents',
+              'freeDeliveryThresholdCents', 'hours', 'coverImage',
+              'lat', 'lng', 'active', 'sortOrder',
+              'mpesaType', 'mpesaNumber', 'mpesaAccount', 'mpesaName',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            isHotelManagerOf(hotelId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'mpesaType', 'mpesaNumber', 'mpesaAccount', 'mpesaName', 'updatedAt'
+            ])
+          )
+        );
 
       allow delete: if false;
     }

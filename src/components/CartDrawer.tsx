@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { LocateFixed, Minus, Plus, Trash2, X, ShoppingBag } from 'lucide-react';
+import { Check, Copy, LocateFixed, Minus, Plus, Trash2, X, ShoppingBag } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { formatGpsAddress, getCurrentGpsPosition } from '../lib/gps';
 import {
@@ -84,6 +84,14 @@ export function CartDrawer({
   const [gpsError, setGpsError] = useState('');
   const [ageConfirmed, setAgeConfirmed] = useState(false);
   const [formError, setFormError] = useState('');
+  const [copiedMpesa, setCopiedMpesa] = useState(false);
+
+  const handleCopyMpesa = (num: string) => {
+    void navigator.clipboard?.writeText(num).then(() => {
+      setCopiedMpesa(true);
+      setTimeout(() => setCopiedMpesa(false), 1800);
+    });
+  };
 
   const handleUseGps = async () => {
     setGpsError('');
@@ -608,11 +616,61 @@ export function CartDrawer({
                     {fulfillment === 'pickup' ? 'Card / Cash at counter' : 'Cash on delivery'}
                   </button>
                 </div>
-                <p className="text-xs text-[#807A71]">
-                  {paymentChoice === 'mpesa'
-                    ? 'Pay cleanly via M-Pesa Till or Send Money when your order arrives.'
-                    : 'No upfront online charge — pay directly on delivery or pickup.'}
-                </p>
+                {paymentChoice === 'mpesa' && activeHotel?.mpesaType && activeHotel?.mpesaNumber ? (
+                  <div className="rounded-xl border border-[#2D4F3C]/25 bg-[#F4F7F5] p-3.5 space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-[11px] font-medium text-[#5C5852]">
+                          {activeHotel.mpesaType === 'paybill'
+                            ? `${activeHotel.name} · M-Pesa Paybill`
+                            : `${activeHotel.name} · M-Pesa Buy Goods Till`}
+                        </p>
+                        <p className="font-mono text-lg font-semibold text-[#171614] tracking-wide tabular-nums">
+                          {activeHotel.mpesaNumber}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyMpesa(activeHotel.mpesaNumber!)}
+                        className="inline-flex items-center gap-1 min-h-[32px] px-2.5 rounded-lg border border-[#2D4F3C]/25 bg-white text-xs font-medium text-[#2D4F3C] hover:bg-[#EAF0EC] transition-colors shrink-0"
+                      >
+                        {copiedMpesa ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    {activeHotel.mpesaType === 'paybill' && (
+                      <p className="text-xs text-[#5C5852]">
+                        Account No:{' '}
+                        <span className="font-mono font-semibold text-[#171614]">
+                          {activeHotel.mpesaAccount?.trim() || 'Your order code (shown after ordering)'}
+                        </span>
+                      </p>
+                    )}
+                    {activeHotel.mpesaName?.trim() && (
+                      <p className="text-xs text-[#5C5852]">
+                        Name:{' '}
+                        <span className="font-semibold text-[#171614]">
+                          {activeHotel.mpesaName.trim()}
+                        </span>
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#807A71]">
+                    {paymentChoice === 'mpesa'
+                      ? 'Pay cleanly via M-Pesa Till or Send Money when your order arrives.'
+                      : 'No upfront online charge — pay directly on delivery or pickup.'}
+                  </p>
+                )}
               </div>
 
               {hasAlcoholItems && (

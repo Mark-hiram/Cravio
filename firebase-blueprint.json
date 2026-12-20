@@ -78,6 +78,27 @@
           "minimum": 0,
           "maximum": 1000
         },
+        "mpesaType": {
+          "type": "string",
+          "enum": ["", "paybill", "till"],
+          "description": "M-Pesa payment channel configured by the restaurant (paybill, till, or empty when unset)."
+        },
+        "mpesaNumber": {
+          "type": "string",
+          "maxLength": 12,
+          "pattern": "^([0-9]{5,12})?$",
+          "description": "M-Pesa Paybill business number or Buy Goods Till number (5-12 digits)."
+        },
+        "mpesaAccount": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional Paybill account/reference hint shown to customers at checkout."
+        },
+        "mpesaName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional registered M-Pesa business name shown for customer verification."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

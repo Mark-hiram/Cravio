@@ -1,3 +1,5 @@
+export type MpesaType = 'paybill' | 'till' | '';
+
 export interface Hotel {
   id: string;
   name: string;
@@ -15,6 +17,10 @@ export interface Hotel {
   lng: number;
   active?: boolean;
   sortOrder?: number;
+  mpesaType?: MpesaType;
+  mpesaNumber?: string;
+  mpesaAccount?: string;
+  mpesaName?: string;
 }
 
 export const HOTEL_COVER_PRESETS: Array<{ label: string; url: string }> = [

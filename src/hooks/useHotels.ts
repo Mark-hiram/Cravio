@@ -4,6 +4,7 @@ import {
   doc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -11,9 +12,16 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { NYERI_HOTELS, type Hotel } from '../data/hotels';
+import { NYERI_HOTELS, type Hotel, type MpesaType } from '../data/hotels';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { sanitizeId, truncate } from '../lib/validation';
+
+export interface HotelMpesaPayload {
+  mpesaType: MpesaType;
+  mpesaNumber: string;
+  mpesaAccount: string;
+  mpesaName: string;
+}
 
 export interface HotelSavePayload {
   id?: string;
@@ -32,6 +40,10 @@ export interface HotelSavePayload {
   lng: number;
   active: boolean;
   sortOrder?: number;
+  mpesaType?: MpesaType;
+  mpesaNumber?: string;
+  mpesaAccount?: string;
+  mpesaName?: string;
 }
 
 const DEFAULT_SEEDED_HOTELS: Hotel[] = NYERI_HOTELS.map((h, idx) => ({
@@ -40,8 +52,51 @@ const DEFAULT_SEEDED_HOTELS: Hotel[] = NYERI_HOTELS.map((h, idx) => ({
   sortOrder: h.sortOrder ?? idx + 1,
 }));
 
+export function normalizeMpesaFields(payload: {
+  mpesaType?: MpesaType;
+  mpesaNumber?: string;
+  mpesaAccount?: string;
+  mpesaName?: string;
+}): HotelMpesaPayload {
+  const mpesaType: MpesaType =
+    payload.mpesaType === 'paybill' || payload.mpesaType === 'till' ? payload.mpesaType : '';
+  const digits = String(payload.mpesaNumber ?? '').replace(/\D/g, '').slice(0, 12);
+  const mpesaNumber = mpesaType === '' ? '' : digits;
+  const mpesaAccount = mpesaType === 'paybill' ? truncate(payload.mpesaAccount ?? '', 40) : '';
+  const mpesaName = mpesaType === '' ? '' : truncate(payload.mpesaName ?? '', 80);
+  return { mpesaType, mpesaNumber, mpesaAccount, mpesaName };
+}
+
+function mapHotelDoc(id: string, data: Record<string, unknown>, idx: number): Hotel {
+  const rawType = String(data.mpesaType ?? '');
+  const mpesaType: MpesaType = rawType === 'paybill' || rawType === 'till' ? rawType : '';
+  return {
+    id,
+    name: String(data.name ?? ''),
+    area: String(data.area ?? 'Nyeri'),
+    address: String(data.address ?? ''),
+    cuisine: String(data.cuisine ?? ''),
+    description: String(data.description ?? ''),
+    deliveryMinutes: String(data.deliveryMinutes ?? '25–35 min'),
+    pickupMinutes: Number(data.pickupMinutes ?? 20),
+    deliveryFeeCents: Number(data.deliveryFeeCents ?? 15000),
+    freeDeliveryThresholdCents: Number(data.freeDeliveryThresholdCents ?? 200000),
+    hours: String(data.hours ?? '10:00 AM – 10:00 PM'),
+    coverImage: String(data.coverImage ?? ''),
+    lat: Number(data.lat ?? -0.4201),
+    lng: Number(data.lng ?? 36.9476),
+    active: data.active !== false,
+    sortOrder: Number(data.sortOrder ?? idx + 1),
+    mpesaType,
+    mpesaNumber: String(data.mpesaNumber ?? ''),
+    mpesaAccount: String(data.mpesaAccount ?? ''),
+    mpesaName: String(data.mpesaName ?? ''),
+  };
+}
+
 function buildHotelDocFields(payload: HotelSavePayload, id: string, sortOrder: number) {
   const cleanCover = truncate(payload.coverImage, 300);
+  const mpesa = normalizeMpesaFields(payload);
   return {
     id,
     name: truncate(payload.name, 80),
@@ -65,6 +120,7 @@ function buildHotelDocFields(payload: HotelSavePayload, id: string, sortOrder: n
     lng: Math.max(-180, Math.min(180, Number(payload.lng) || 36.9476)),
     active: Boolean(payload.active),
     sortOrder: Math.max(0, Math.min(1000, Math.round(sortOrder))),
+    ...mpesa,
   };
 }
 
@@ -89,28 +145,7 @@ export function useHotels(options?: {
       const q = query(collection(db, 'hotels'), orderBy('sortOrder', 'asc'), limit(50));
       const snap = await getDocs(q);
       if (!snap.empty) {
-        const loaded: Hotel[] = snap.docs.map((d, idx) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            name: String(data.name ?? ''),
-            area: String(data.area ?? 'Nyeri'),
-            address: String(data.address ?? ''),
-            cuisine: String(data.cuisine ?? ''),
-            description: String(data.description ?? ''),
-            deliveryMinutes: String(data.deliveryMinutes ?? '25–35 min'),
-            pickupMinutes: Number(data.pickupMinutes ?? 20),
-            deliveryFeeCents: Number(data.deliveryFeeCents ?? 15000),
-            freeDeliveryThresholdCents: Number(data.freeDeliveryThresholdCents ?? 200000),
-            hours: String(data.hours ?? '10:00 AM – 10:00 PM'),
-            coverImage: String(data.coverImage ?? ''),
-            lat: Number(data.lat ?? -0.4201),
-            lng: Number(data.lng ?? 36.9476),
-            active: data.active !== false,
-            sortOrder: Number(data.sortOrder ?? idx + 1),
-          };
-        });
-        setHotels(loaded);
+        setHotels(snap.docs.map((d, idx) => mapHotelDoc(d.id, d.data(), idx)));
         setHotelsSynced(true);
       } else {
         setHotels(DEFAULT_SEEDED_HOTELS);
@@ -127,8 +162,31 @@ export function useHotels(options?: {
   }, []);
 
   useEffect(() => {
-    void loadHotels();
-  }, [loadHotels]);
+    setLoading(true);
+    const q = query(collection(db, 'hotels'), orderBy('sortOrder', 'asc'), limit(50));
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        if (!snap.empty) {
+          setHotels(snap.docs.map((d, idx) => mapHotelDoc(d.id, d.data(), idx)));
+          setHotelsSynced(true);
+        } else {
+          setHotels(DEFAULT_SEEDED_HOTELS);
+          setHotelsSynced(false);
+        }
+        setHotelsLoaded(true);
+        setLoading(false);
+      },
+      (error) => {
+        console.warn('Could not subscribe to hotels from Firestore, using bundled fallback:', error);
+        setHotels(DEFAULT_SEEDED_HOTELS);
+        setHotelsSynced(false);
+        setHotelsLoaded(true);
+        setLoading(false);
+      },
+    );
+    return unsubscribe;
+  }, []);
 
   const seedHotels = useCallback(async () => {
     try {
@@ -213,6 +271,10 @@ export function useHotels(options?: {
             lng: fields.lng,
             active: fields.active,
             sortOrder: fields.sortOrder,
+            mpesaType: fields.mpesaType,
+            mpesaNumber: fields.mpesaNumber,
+            mpesaAccount: fields.mpesaAccount,
+            mpesaName: fields.mpesaName,
             updatedAt: serverTimestamp(),
           });
           setHotels((prev) => prev.map((h) => (h.id === id ? { ...h, ...fields } : h)));
@@ -236,6 +298,34 @@ export function useHotels(options?: {
       }
     },
     [hotels.length, onToast],
+  );
+
+  const updateHotelMpesa = useCallback(
+    async (hotel: Hotel, payload: HotelMpesaPayload) => {
+      const mpesa = normalizeMpesaFields(payload);
+      const path = `hotels/${hotel.id}`;
+      try {
+        await updateDoc(doc(db, 'hotels', hotel.id), {
+          mpesaType: mpesa.mpesaType,
+          mpesaNumber: mpesa.mpesaNumber,
+          mpesaAccount: mpesa.mpesaAccount,
+          mpesaName: mpesa.mpesaName,
+          updatedAt: serverTimestamp(),
+        });
+        setHotels((prev) =>
+          prev.map((h) => (h.id === hotel.id ? { ...h, ...mpesa } : h)),
+        );
+        onToast?.(
+          mpesa.mpesaType && mpesa.mpesaNumber
+            ? `Saved ${mpesa.mpesaType === 'paybill' ? 'Paybill' : 'Till'} ${mpesa.mpesaNumber} for ${hotel.name}`
+            : `Cleared M-Pesa payment details for ${hotel.name}`,
+        );
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+        throw error;
+      }
+    },
+    [onToast],
   );
 
   const toggleHotelActive = useCallback(
@@ -282,6 +372,7 @@ export function useHotels(options?: {
     refreshHotels: loadHotels,
     seedHotels,
     saveHotel,
+    updateHotelMpesa,
     toggleHotelActive,
   };
 }

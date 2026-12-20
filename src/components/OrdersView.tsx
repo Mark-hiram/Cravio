@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import type { User } from 'firebase/auth';
-import { Check, Clock, RotateCcw, Star } from 'lucide-react';
+import { Check, Clock, Copy, RotateCcw, Star } from 'lucide-react';
+import type { Hotel } from '../data/hotels';
 import { formatMoney, type OrderStatus } from '../lib/validation';
 import type { OrderRecord, OrderReviewRecord } from '../types';
 import { StarRatingDisplay, StarRatingInput } from './StarRating';
 
 interface OrdersViewProps {
   user: User | null;
+  hotels: Hotel[];
   orders: OrderRecord[];
   reviewsByOrderId: Record<string, OrderReviewRecord>;
   loading: boolean;
@@ -69,6 +71,7 @@ function formatOrderTime(order: OrderRecord): string {
 
 export function OrdersView({
   user,
+  hotels,
   orders,
   reviewsByOrderId,
   loading,
@@ -84,6 +87,14 @@ export function OrdersView({
   const [comment, setComment] = useState('');
   const [savingReview, setSavingReview] = useState(false);
   const [reviewError, setReviewError] = useState('');
+  const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
+
+  const handleCopyNumber = (orderId: string, num: string) => {
+    void navigator.clipboard?.writeText(num).then(() => {
+      setCopiedOrderId(orderId);
+      setTimeout(() => setCopiedOrderId((prev) => (prev === orderId ? null : prev)), 1800);
+    });
+  };
 
   const startReview = (orderId: string, existing?: OrderReviewRecord) => {
     setReviewError('');
@@ -281,6 +292,58 @@ export function OrdersView({
                       Delivering to: {order.deliveryAddress}
                     </p>
                   )}
+
+                  {!isCancelled &&
+                    !isCompleted &&
+                    order.paymentMethod === 'mpesa_on_delivery' &&
+                    (() => {
+                      const hotel = hotels.find((h) => h.id === order.hotelId);
+                      if (!hotel?.mpesaType || !hotel?.mpesaNumber) return null;
+                      const accountValue = hotel.mpesaAccount?.trim() || order.orderCode;
+                      return (
+                        <div className="mt-4 rounded-xl border border-[#2D4F3C]/25 bg-[#F4F7F5] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                          <div className="space-y-0.5 text-xs">
+                            <p className="font-medium text-[#5C5852]">
+                              {hotel.mpesaType === 'paybill'
+                                ? 'Pay via M-Pesa Paybill'
+                                : 'Pay via M-Pesa Buy Goods Till'}
+                            </p>
+                            <p className="text-sm font-mono font-semibold text-[#171614] tracking-wide tabular-nums">
+                              {hotel.mpesaNumber}
+                              {hotel.mpesaType === 'paybill' ? (
+                                <span className="font-sans text-xs font-normal text-[#5C5852]">
+                                  {' '}
+                                  · Acc:{' '}
+                                  <span className="font-mono font-semibold text-[#171614]">
+                                    {accountValue}
+                                  </span>
+                                </span>
+                              ) : null}
+                            </p>
+                            {hotel.mpesaName?.trim() ? (
+                              <p className="text-[11px] text-[#5C5852]">{hotel.mpesaName.trim()}</p>
+                            ) : null}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyNumber(order.id, hotel.mpesaNumber!)}
+                            className="inline-flex items-center gap-1 min-h-[34px] px-3 rounded-lg border border-[#2D4F3C]/25 bg-white text-xs font-medium text-[#2D4F3C] hover:bg-[#EAF0EC] transition-colors shrink-0"
+                          >
+                            {copiedOrderId === order.id ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>Copy number</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })()}
                 </div>
 
                 {/* Verified review display / inline rating form for completed orders */}

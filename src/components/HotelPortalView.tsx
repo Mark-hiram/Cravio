@@ -1,17 +1,20 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Clock,
+  Copy,
   MapPin,
   Minus,
   Pencil,
   Phone,
   Plus,
   Search,
+  Smartphone,
   Trash2,
 } from 'lucide-react';
 import { DISH_PHOTO_PRESETS, type Dish } from '../data/defaultMenu';
-import type { Hotel } from '../data/hotels';
+import type { Hotel, MpesaType } from '../data/hotels';
+import type { HotelMpesaPayload } from '../hooks/useHotels';
 import {
   formatMoney,
   LIMITS,
@@ -25,6 +28,7 @@ import { StarRatingDisplay } from './StarRating';
 
 interface HotelPortalViewProps {
   hotel: Hotel;
+  hotelsSynced: boolean;
   isSystemAdmin: boolean;
   allHotels: Hotel[];
   onSwitchHotel?: (hotelId: string) => void;
@@ -34,6 +38,7 @@ interface HotelPortalViewProps {
   onAdvanceOrder: (orderId: string, nextStatus: OrderStatus) => Promise<void>;
   onUpdateOrderEta: (orderId: string, estimatedMinutes: number) => Promise<void>;
   onToggleAvailability: (dish: Dish) => Promise<void>;
+  onUpdateHotelMpesa: (hotel: Hotel, payload: HotelMpesaPayload) => Promise<void>;
   onAddDish: (payload: {
     hotelId: string;
     hotelName: string;
@@ -122,6 +127,7 @@ function formatOrderTime(value: unknown): string {
 
 export function HotelPortalView({
   hotel,
+  hotelsSynced,
   isSystemAdmin,
   allHotels,
   onSwitchHotel,
@@ -131,11 +137,12 @@ export function HotelPortalView({
   onAdvanceOrder,
   onUpdateOrderEta,
   onToggleAvailability,
+  onUpdateHotelMpesa,
   onAddDish,
   onUpdateDish,
   onDeleteDish,
 }: HotelPortalViewProps) {
-  const [tab, setTab] = useState<'tickets' | 'menu' | 'reviews'>('tickets');
+  const [tab, setTab] = useState<'tickets' | 'menu' | 'reviews' | 'payment'>('tickets');
   const [orderFilter, setOrderFilter] = useState<OrderFilter>('active');
   const [orderSearch, setOrderSearch] = useState('');
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
@@ -147,6 +154,24 @@ export function HotelPortalView({
 
   const [reviewRatingFilter, setReviewRatingFilter] = useState<'all' | '5' | '4plus' | '3down'>('all');
   const [reviewSearch, setReviewSearch] = useState('');
+
+  const [mpesaType, setMpesaType] = useState<MpesaType>(hotel.mpesaType ?? '');
+  const [mpesaNumber, setMpesaNumber] = useState(hotel.mpesaNumber ?? '');
+  const [mpesaAccount, setMpesaAccount] = useState(hotel.mpesaAccount ?? '');
+  const [mpesaName, setMpesaName] = useState(hotel.mpesaName ?? '');
+  const [savingMpesa, setSavingMpesa] = useState(false);
+  const [mpesaError, setMpesaError] = useState('');
+  const [mpesaSavedNote, setMpesaSavedNote] = useState('');
+  const [copiedPreview, setCopiedPreview] = useState(false);
+
+  useEffect(() => {
+    setMpesaType(hotel.mpesaType ?? '');
+    setMpesaNumber(hotel.mpesaNumber ?? '');
+    setMpesaAccount(hotel.mpesaAccount ?? '');
+    setMpesaName(hotel.mpesaName ?? '');
+    setMpesaError('');
+    setMpesaSavedNote('');
+  }, [hotel.id, hotel.mpesaType, hotel.mpesaNumber, hotel.mpesaAccount, hotel.mpesaName]);
 
   const [showDishForm, setShowDishForm] = useState(false);
   const [editingDish, setEditingDish] = useState<Dish | null>(null);
@@ -389,6 +414,67 @@ export function HotelPortalView({
     }
   };
 
+  const handleSaveMpesa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMpesaError('');
+    setMpesaSavedNote('');
+    const digits = mpesaNumber.replace(/\D/g, '');
+    if (mpesaType !== '' && !/^[0-9]{5,12}$/.test(digits)) {
+      setMpesaError('Enter a valid 5 to 12 digit Paybill or Till number.');
+      return;
+    }
+    setSavingMpesa(true);
+    try {
+      await onUpdateHotelMpesa(hotel, {
+        mpesaType,
+        mpesaNumber: mpesaType === '' ? '' : digits,
+        mpesaAccount: mpesaType === 'paybill' ? mpesaAccount.trim().slice(0, 40) : '',
+        mpesaName: mpesaType === '' ? '' : mpesaName.trim().slice(0, 80),
+      });
+      setMpesaSavedNote(
+        mpesaType === ''
+          ? 'M-Pesa number cleared. Customers will pay directly on arrival.'
+          : 'Saved. Customers now see these details live at checkout.',
+      );
+    } catch {
+      setMpesaError('Could not save payment details right now. Please try again.');
+    } finally {
+      setSavingMpesa(false);
+    }
+  };
+
+  const handleClearMpesa = async () => {
+    setMpesaError('');
+    setMpesaSavedNote('');
+    setSavingMpesa(true);
+    try {
+      await onUpdateHotelMpesa(hotel, {
+        mpesaType: '',
+        mpesaNumber: '',
+        mpesaAccount: '',
+        mpesaName: '',
+      });
+      setMpesaType('');
+      setMpesaNumber('');
+      setMpesaAccount('');
+      setMpesaName('');
+      setMpesaSavedNote('M-Pesa number cleared.');
+    } catch {
+      setMpesaError('Could not clear payment details right now.');
+    } finally {
+      setSavingMpesa(false);
+    }
+  };
+
+  const handleCopyPreview = () => {
+    const cleanNum = mpesaNumber.replace(/\D/g, '');
+    if (!cleanNum) return;
+    void navigator.clipboard?.writeText(cleanNum).then(() => {
+      setCopiedPreview(true);
+      setTimeout(() => setCopiedPreview(false), 1800);
+    });
+  };
+
   const ORDER_FILTER_OPTIONS: { key: OrderFilter; label: string }[] = [
     { key: 'active', label: 'Active' },
     { key: 'received', label: 'Received' },
@@ -460,6 +546,15 @@ export function HotelPortalView({
               }`}
             >
               Reviews ({hotelReviews.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('payment')}
+              className={`min-h-[36px] px-3.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                tab === 'payment' ? 'bg-white text-[#171614] shadow-xs' : 'text-[#5C5852]'
+              }`}
+            >
+              Payment
             </button>
           </div>
         </div>
@@ -1229,6 +1324,255 @@ export function HotelPortalView({
               )}
             </>
           )}
+        </div>
+      )}
+      {/* Payment (M-Pesa Paybill / Till) Tab */}
+      {tab === 'payment' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={handleSaveMpesa}
+            className="lg:col-span-7 bg-white border border-[#E5E1D8] rounded-2xl p-5 sm:p-6 space-y-5"
+          >
+            <div>
+              <h2 className="font-display text-xl font-semibold text-[#171614]">
+                M-Pesa Paybill &amp; Till
+              </h2>
+              <p className="mt-1 text-xs text-[#5C5852] leading-relaxed">
+                Add your restaurant&apos;s Safaricom M-Pesa Paybill or Buy Goods Till number so customers can pay {hotel.name} directly at checkout and on active orders.
+              </p>
+            </div>
+
+            {!hotelsSynced && (
+              <div className="rounded-xl border border-[#C27803]/25 bg-[#FFFBEB] px-4 py-3 text-xs text-[#92400E] leading-relaxed">
+                This restaurant directory has not been synced to Firestore yet. Ask the System Admin to seed restaurants before saving Paybill or Till details.
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <label className="block text-xs font-medium text-[#5C5852]">
+                Payment channel
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { key: 'paybill', label: 'Paybill' },
+                    { key: 'till', label: 'Till (Buy Goods)' },
+                    { key: '', label: 'Not set' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    onClick={() => {
+                      setMpesaType(opt.key);
+                      setMpesaError('');
+                      setMpesaSavedNote('');
+                    }}
+                    className={`min-h-[42px] px-3 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                      mpesaType === opt.key
+                        ? 'border-[#2D4F3C] bg-[#EAF0EC] text-[#171614]'
+                        : 'border-[#E5E1D8] bg-[#FAF9F7] text-[#5C5852] hover:text-[#171614]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {mpesaType !== '' && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label
+                      htmlFor="hotel-mpesa-number"
+                      className="block text-xs font-medium text-[#5C5852] mb-1"
+                    >
+                      {mpesaType === 'paybill' ? 'Paybill business number' : 'Till number (Buy Goods)'}
+                    </label>
+                    <input
+                      id="hotel-mpesa-number"
+                      type="text"
+                      inputMode="numeric"
+                      required
+                      maxLength={12}
+                      value={mpesaNumber}
+                      onChange={(e) => {
+                        setMpesaNumber(e.target.value.replace(/\D/g, '').slice(0, 12));
+                        setMpesaError('');
+                        setMpesaSavedNote('');
+                      }}
+                      placeholder={mpesaType === 'paybill' ? 'e.g. 522522' : 'e.g. 8459210'}
+                      className="w-full min-h-[44px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3.5 text-sm font-mono text-[#171614] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#2D4F3C]/30 focus:border-[#2D4F3C]"
+                    />
+                    <p className="mt-1 text-[11px] text-[#807A71]">Digits only (5–12 numbers).</p>
+                  </div>
+
+                  {mpesaType === 'paybill' ? (
+                    <div>
+                      <label
+                        htmlFor="hotel-mpesa-account"
+                        className="block text-xs font-medium text-[#5C5852] mb-1"
+                      >
+                        Account number / reference (optional)
+                      </label>
+                      <input
+                        id="hotel-mpesa-account"
+                        type="text"
+                        maxLength={40}
+                        value={mpesaAccount}
+                        onChange={(e) => {
+                          setMpesaAccount(e.target.value);
+                          setMpesaSavedNote('');
+                        }}
+                        placeholder="Leave blank to use order code"
+                        className="w-full min-h-[44px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3.5 text-sm text-[#171614] focus:outline-none focus:ring-2 focus:ring-[#2D4F3C]/30 focus:border-[#2D4F3C]"
+                      />
+                    </div>
+                  ) : (
+                    <div>
+                      <label
+                        htmlFor="hotel-mpesa-name-inline"
+                        className="block text-xs font-medium text-[#5C5852] mb-1"
+                      >
+                        Registered business name (optional)
+                      </label>
+                      <input
+                        id="hotel-mpesa-name-inline"
+                        type="text"
+                        maxLength={80}
+                        value={mpesaName}
+                        onChange={(e) => {
+                          setMpesaName(e.target.value);
+                          setMpesaSavedNote('');
+                        }}
+                        placeholder={`e.g. ${hotel.name.toUpperCase()}`}
+                        className="w-full min-h-[44px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3.5 text-sm text-[#171614] focus:outline-none focus:ring-2 focus:ring-[#2D4F3C]/30 focus:border-[#2D4F3C]"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {mpesaType === 'paybill' && (
+                  <div>
+                    <label
+                      htmlFor="hotel-mpesa-name"
+                      className="block text-xs font-medium text-[#5C5852] mb-1"
+                    >
+                      Registered business name (optional)
+                    </label>
+                    <input
+                      id="hotel-mpesa-name"
+                      type="text"
+                      maxLength={80}
+                      value={mpesaName}
+                      onChange={(e) => {
+                        setMpesaName(e.target.value);
+                        setMpesaSavedNote('');
+                      }}
+                      placeholder={`e.g. ${hotel.name.toUpperCase()} LTD`}
+                      className="w-full min-h-[44px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3.5 text-sm text-[#171614] focus:outline-none focus:ring-2 focus:ring-[#2D4F3C]/30 focus:border-[#2D4F3C]"
+                    />
+                    <p className="mt-1 text-[11px] text-[#807A71]">
+                      Helps customers confirm the M-Pesa confirmation prompt matches your hotel.
+                    </p>
+                  </div>
+                )}
+              </>
+            )}
+
+            {mpesaError && (
+              <p className="text-xs font-medium text-[#9E2A2B]" role="alert">
+                {mpesaError}
+              </p>
+            )}
+            {mpesaSavedNote && (
+              <p className="text-xs font-medium text-[#2D4F3C]">{mpesaSavedNote}</p>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <button
+                type="submit"
+                disabled={savingMpesa || !hotelsSynced}
+                className="min-h-[42px] px-5 rounded-lg bg-[#2D4F3C] text-white text-xs font-medium hover:bg-[#233E2F] disabled:opacity-60 transition-colors"
+              >
+                {savingMpesa ? 'Saving...' : 'Save payment details'}
+              </button>
+              {(hotel.mpesaNumber || mpesaNumber) && (
+                <button
+                  type="button"
+                  disabled={savingMpesa || !hotelsSynced}
+                  onClick={handleClearMpesa}
+                  className="min-h-[42px] px-4 rounded-lg border border-[#E5E1D8] text-xs font-medium text-[#9E2A2B] hover:bg-[#FDF2F2] disabled:opacity-60 transition-colors"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </form>
+
+          {/* Live Customer Preview */}
+          <div className="lg:col-span-5 bg-white border border-[#E5E1D8] rounded-2xl p-5 sm:p-6 space-y-4">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#5C5852]">
+              <Smartphone className="w-4 h-4 text-[#2D4F3C]" aria-hidden="true" />
+              <span>Customer checkout preview</span>
+            </div>
+
+            {mpesaType !== '' && mpesaNumber.length >= 5 ? (
+              <div className="rounded-xl border border-[#2D4F3C]/25 bg-[#F4F7F5] p-4 space-y-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-xs text-[#5C5852]">
+                      {mpesaType === 'paybill' ? 'M-Pesa Paybill' : 'M-Pesa Buy Goods Till'}
+                    </p>
+                    <p className="mt-0.5 font-mono text-xl font-semibold text-[#171614] tracking-wide tabular-nums">
+                      {mpesaNumber}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyPreview}
+                    className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg border border-[#2D4F3C]/25 bg-white text-xs font-medium text-[#2D4F3C] hover:bg-[#EAF0EC] transition-colors shrink-0"
+                  >
+                    {copiedPreview ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {mpesaType === 'paybill' && (
+                  <p className="text-xs text-[#5C5852]">
+                    Account No:{' '}
+                    <span className="font-mono font-semibold text-[#171614]">
+                      {mpesaAccount.trim() || 'Your order code (e.g. TV-1042)'}
+                    </span>
+                  </p>
+                )}
+
+                {mpesaName.trim() && (
+                  <p className="text-xs text-[#5C5852]">
+                    Name: <span className="font-semibold text-[#171614]">{mpesaName.trim()}</span>
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-[#E5E1D8] bg-[#FAF9F7] p-5 text-xs text-[#807A71] leading-relaxed">
+                No Paybill or Till number configured yet. Customers choosing M-Pesa will see a prompt to pay on delivery or pickup.
+              </div>
+            )}
+
+            <p className="text-[11px] text-[#807A71] leading-relaxed">
+              Only your restaurant&apos;s own manager account and System Admin can change these payment numbers. Updates sync immediately to checkout and active M-Pesa orders.
+            </p>
+          </div>
         </div>
       )}
     </section>

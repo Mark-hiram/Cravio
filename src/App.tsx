@@ -180,6 +180,7 @@ export default function App() {
     getHotelById,
     seedHotels,
     saveHotel,
+    updateHotelMpesa,
     toggleHotelActive,
   } = useHotels({
     authReady,
@@ -2138,6 +2139,7 @@ export default function App() {
         {view === 'orders' && (
           <OrdersView
             user={user}
+            hotels={hotels}
             orders={orders}
             reviewsByOrderId={reviewsByOrderId}
             loading={ordersLoading}
@@ -2191,6 +2193,7 @@ export default function App() {
         {view === 'hotel' && (role === 'hotel' || role === 'admin') && activePortalHotel && (
           <HotelPortalView
             hotel={activePortalHotel}
+            hotelsSynced={hotelsSynced}
             isSystemAdmin={isSystemAdmin}
             allHotels={hotels}
             onSwitchHotel={setAdminPreviewHotelId}
@@ -2200,6 +2203,7 @@ export default function App() {
             onAdvanceOrder={handleAdvanceOrder}
             onUpdateOrderEta={handleUpdateOrderEta}
             onToggleAvailability={handleToggleAvailability}
+            onUpdateHotelMpesa={updateHotelMpesa}
             onAddDish={handleAddDish}
             onUpdateDish={handleUpdateDish}
             onDeleteDish={handleDeleteDish}

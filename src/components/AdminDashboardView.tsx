@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Pencil, Plus, Trash2, UserPlus } from 'lucide-react';
 import type { Dish } from '../data/defaultMenu';
-import { HOTEL_COVER_PRESETS, type Hotel } from '../data/hotels';
+import { HOTEL_COVER_PRESETS, type Hotel, type MpesaType } from '../data/hotels';
 import type { HotelSavePayload } from '../hooks/useHotels';
 import { formatMoney, type OrderStatus } from '../lib/validation';
 import type { HotelStaffRecord, OrderRecord, OrderReviewRecord } from '../types';
@@ -81,6 +81,10 @@ export function AdminDashboardView({
   const [hotelLat, setHotelLat] = useState('-0.4201');
   const [hotelLng, setHotelLng] = useState('36.9476');
   const [hotelCover, setHotelCover] = useState(HOTEL_COVER_PRESETS[0].url);
+  const [hotelMpesaType, setHotelMpesaType] = useState<MpesaType>('');
+  const [hotelMpesaNumber, setHotelMpesaNumber] = useState('');
+  const [hotelMpesaAccount, setHotelMpesaAccount] = useState('');
+  const [hotelMpesaName, setHotelMpesaName] = useState('');
   const [savingHotel, setSavingHotel] = useState(false);
   const [hotelError, setHotelError] = useState('');
 
@@ -150,6 +154,10 @@ export function AdminDashboardView({
     setHotelLat('-0.4201');
     setHotelLng('36.9476');
     setHotelCover(HOTEL_COVER_PRESETS[0].url);
+    setHotelMpesaType('');
+    setHotelMpesaNumber('');
+    setHotelMpesaAccount('');
+    setHotelMpesaName('');
     setHotelError('');
   };
 
@@ -168,6 +176,10 @@ export function AdminDashboardView({
     setHotelLat(String(hotel.lat));
     setHotelLng(String(hotel.lng));
     setHotelCover(hotel.coverImage || HOTEL_COVER_PRESETS[0].url);
+    setHotelMpesaType(hotel.mpesaType ?? '');
+    setHotelMpesaNumber(hotel.mpesaNumber ?? '');
+    setHotelMpesaAccount(hotel.mpesaAccount ?? '');
+    setHotelMpesaName(hotel.mpesaName ?? '');
     setHotelError('');
     setShowHotelForm(true);
   };
@@ -202,6 +214,12 @@ export function AdminDashboardView({
       return;
     }
 
+    const cleanMpesaDigits = hotelMpesaNumber.replace(/\D/g, '');
+    if (hotelMpesaType !== '' && !/^[0-9]{5,12}$/.test(cleanMpesaDigits)) {
+      setHotelError('M-Pesa Paybill or Till number must be 5 to 12 digits.');
+      return;
+    }
+
     setSavingHotel(true);
     try {
       await onSaveHotel(
@@ -220,6 +238,10 @@ export function AdminDashboardView({
           lat,
           lng,
           active: editingHotel ? editingHotel.active !== false : true,
+          mpesaType: hotelMpesaType,
+          mpesaNumber: hotelMpesaType === '' ? '' : cleanMpesaDigits,
+          mpesaAccount: hotelMpesaType === 'paybill' ? hotelMpesaAccount.trim().slice(0, 40) : '',
+          mpesaName: hotelMpesaType === '' ? '' : hotelMpesaName.trim().slice(0, 80),
         },
         editingHotel ?? undefined,
       );
@@ -598,6 +620,71 @@ export function AdminDashboardView({
                 />
               </div>
 
+              <div className="pt-3 border-t border-[#E5E1D8] space-y-3">
+                <p className="text-xs font-semibold text-[#171614]">
+                  M-Pesa Paybill / Till (optional)
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#5C5852] mb-1">Channel</label>
+                    <select
+                      value={hotelMpesaType}
+                      onChange={(e) => setHotelMpesaType(e.target.value as MpesaType)}
+                      className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm"
+                    >
+                      <option value="">Not set</option>
+                      <option value="paybill">Paybill</option>
+                      <option value="till">Till (Buy Goods)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#5C5852] mb-1">
+                      {hotelMpesaType === 'paybill' ? 'Paybill number' : 'Till / Business number'}
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      disabled={hotelMpesaType === ''}
+                      maxLength={12}
+                      value={hotelMpesaNumber}
+                      onChange={(e) =>
+                        setHotelMpesaNumber(e.target.value.replace(/\D/g, '').slice(0, 12))
+                      }
+                      placeholder={hotelMpesaType === 'paybill' ? '522522' : '8459210'}
+                      className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm font-mono tabular-nums disabled:opacity-50"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#5C5852] mb-1">
+                      Account No. (Paybill)
+                    </label>
+                    <input
+                      type="text"
+                      disabled={hotelMpesaType !== 'paybill'}
+                      maxLength={40}
+                      value={hotelMpesaAccount}
+                      onChange={(e) => setHotelMpesaAccount(e.target.value)}
+                      placeholder="Order code if blank"
+                      className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm disabled:opacity-50"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#5C5852] mb-1">
+                      Business name
+                    </label>
+                    <input
+                      type="text"
+                      disabled={hotelMpesaType === ''}
+                      maxLength={80}
+                      value={hotelMpesaName}
+                      onChange={(e) => setHotelMpesaName(e.target.value)}
+                      placeholder="Optional"
+                      className="w-full min-h-[42px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-sm disabled:opacity-50"
+                    />
+                  </div>
+                </div>
+              </div>
+
               {hotelError && <p className="text-xs text-[#9E2A2B]">{hotelError}</p>}
 
               <div className="flex items-center gap-2 pt-1">
@@ -651,6 +738,12 @@ export function AdminDashboardView({
                       </h3>
                       <p className="text-xs text-[#5C5852] tabular-nums truncate">
                         {hotel.area} · {hotel.cuisine} · {formatMoney(hotel.deliveryFeeCents)} fee
+                        {hotel.mpesaType && hotel.mpesaNumber ? (
+                          <span className="font-medium text-[#2D4F3C]">
+                            {' '}
+                            · {hotel.mpesaType === 'paybill' ? 'Paybill' : 'Till'} {hotel.mpesaNumber}
+                          </span>
+                        ) : null}
                       </p>
                     </div>
                   </div>
