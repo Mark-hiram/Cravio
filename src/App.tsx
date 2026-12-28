@@ -84,10 +84,15 @@ import type {
   OrderReviewRecord,
   PromotionRecord,
   SavedAddress,
+  SupportTicketCategory,
+  SupportTicketRecord,
+  SupportTicketStatus,
   UserProfile,
 } from './types';
 
 import { AuthModal } from './components/AuthModal';
+import { HelpCenterView } from './components/HelpCenterView';
+import { LegalView } from './components/LegalView';
 import { ReviewsView } from './components/ReviewsView';
 const CART_STORAGE_KEY = 'tava_nyeri_cart_v2';
 const FAVORITES_STORAGE_KEY = 'tamubite_favorites_v1';
@@ -146,6 +151,9 @@ export default function App() {
   const [hotelStaff, setHotelStaff] = useState<HotelStaffRecord[]>([]);
   const [customers, setCustomers] = useState<UserProfile[]>([]);
   const [promotions, setPromotions] = useState<PromotionRecord[]>([]);
+  const [mySupportTickets, setMySupportTickets] = useState<SupportTicketRecord[]>([]);
+  const [mySupportTicketsLoading, setMySupportTicketsLoading] = useState(false);
+  const [adminSupportTickets, setAdminSupportTickets] = useState<SupportTicketRecord[]>([]);
   const [adminPreviewHotelId, setAdminPreviewHotelId] = useState<string>('');
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
   const [favorites, setFavorites] = useState<FavoriteDishRecord[]>(() => {
@@ -356,6 +364,8 @@ export default function App() {
         setStaffAssignment(null);
         setHotelStaff([]);
         setCustomers([]);
+        setMySupportTickets([]);
+        setAdminSupportTickets([]);
         setUserPhone('');
         setUserDefaultFulfillment('delivery');
         setAddresses([]);
@@ -592,6 +602,10 @@ export default function App() {
               tipCents: Number(data.tipCents ?? 0),
               totalCents: Number(data.totalCents ?? 0),
               estimatedMinutes: Number(data.estimatedMinutes ?? 30),
+              promoCode: typeof data.promoCode === 'string' && data.promoCode ? data.promoCode : undefined,
+              discountCents: typeof data.discountCents === 'number' ? data.discountCents : undefined,
+              paymentStatus: data.paymentStatus === 'paid' ? 'paid' : 'pending',
+              paymentRef: typeof data.paymentRef === 'string' && data.paymentRef ? data.paymentRef : undefined,
               createdAt: data.createdAt ?? null,
               updatedAt: data.updatedAt ?? null,
             };
@@ -685,11 +699,99 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    void fetchPromotions();
+  }, [fetchPromotions]);
+
+  useEffect(() => {
     if (!authReady || !uid || !isSystemAdmin || view !== 'admin') return;
     void fetchHotelStaff();
     void fetchCustomers();
     void fetchPromotions();
   }, [authReady, uid, isSystemAdmin, view, fetchHotelStaff, fetchCustomers, fetchPromotions]);
+
+  // Live subscription to the signed-in customer's own support tickets when viewing Help Center
+  useEffect(() => {
+    if (!authReady || !uid || view !== 'help') return;
+    setMySupportTicketsLoading(true);
+    const path = 'supportTickets';
+    const q = query(
+      collection(db, path),
+      where('userId', '==', uid),
+      limit(30),
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list: SupportTicketRecord[] = snap.docs
+          .map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              userId: String(data.userId ?? ''),
+              userName: String(data.userName ?? ''),
+              userEmail: String(data.userEmail ?? ''),
+              category: (data.category as SupportTicketCategory) ?? 'order_issue',
+              subject: String(data.subject ?? ''),
+              message: String(data.message ?? ''),
+              orderCode: data.orderCode ? String(data.orderCode) : undefined,
+              hotelName: data.hotelName ? String(data.hotelName) : undefined,
+              status: (data.status as SupportTicketStatus) ?? 'open',
+              adminReply: data.adminReply ? String(data.adminReply) : undefined,
+              createdAt: data.createdAt ?? null,
+              updatedAt: data.updatedAt ?? null,
+            };
+          })
+          .sort((a, b) => {
+            const ta = a.createdAt?.toMillis?.() ?? 0;
+            const tb = b.createdAt?.toMillis?.() ?? 0;
+            return tb - ta;
+          });
+        setMySupportTickets(list);
+        setMySupportTicketsLoading(false);
+      },
+      (error) => {
+        setMySupportTicketsLoading(false);
+        console.warn('Could not load support tickets:', error);
+      },
+    );
+    return unsub;
+  }, [authReady, uid, view]);
+
+  // Live subscription to all customer support tickets for the single System Admin Console
+  useEffect(() => {
+    if (!authReady || !uid || !isSystemAdmin || view !== 'admin') return;
+    const path = 'supportTickets';
+    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(50));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setAdminSupportTickets(
+          snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              userId: String(data.userId ?? ''),
+              userName: String(data.userName ?? ''),
+              userEmail: String(data.userEmail ?? ''),
+              category: (data.category as SupportTicketCategory) ?? 'order_issue',
+              subject: String(data.subject ?? ''),
+              message: String(data.message ?? ''),
+              orderCode: data.orderCode ? String(data.orderCode) : undefined,
+              hotelName: data.hotelName ? String(data.hotelName) : undefined,
+              status: (data.status as SupportTicketStatus) ?? 'open',
+              adminReply: data.adminReply ? String(data.adminReply) : undefined,
+              createdAt: data.createdAt ?? null,
+              updatedAt: data.updatedAt ?? null,
+            };
+          }),
+        );
+      },
+      (error) => {
+        console.warn('Could not load admin support tickets:', error);
+      },
+    );
+    return unsub;
+  }, [authReady, uid, isSystemAdmin, view]);
 
   // Live subscription to orders for the active Hotel Portal (scoped by hotelId to satisfy rules)
   useEffect(() => {
@@ -729,6 +831,10 @@ export default function App() {
               tipCents: Number(data.tipCents ?? 0),
               totalCents: Number(data.totalCents ?? 0),
               estimatedMinutes: Number(data.estimatedMinutes ?? 30),
+              promoCode: typeof data.promoCode === 'string' && data.promoCode ? data.promoCode : undefined,
+              discountCents: typeof data.discountCents === 'number' ? data.discountCents : undefined,
+              paymentStatus: data.paymentStatus === 'paid' ? 'paid' : 'pending',
+              paymentRef: typeof data.paymentRef === 'string' && data.paymentRef ? data.paymentRef : undefined,
               createdAt: data.createdAt ?? null,
               updatedAt: data.updatedAt ?? null,
             };
@@ -774,6 +880,10 @@ export default function App() {
               tipCents: Number(data.tipCents ?? 0),
               totalCents: Number(data.totalCents ?? 0),
               estimatedMinutes: Number(data.estimatedMinutes ?? 30),
+              promoCode: typeof data.promoCode === 'string' && data.promoCode ? data.promoCode : undefined,
+              discountCents: typeof data.discountCents === 'number' ? data.discountCents : undefined,
+              paymentStatus: data.paymentStatus === 'paid' ? 'paid' : 'pending',
+              paymentRef: typeof data.paymentRef === 'string' && data.paymentRef ? data.paymentRef : undefined,
               createdAt: data.createdAt ?? null,
               updatedAt: data.updatedAt ?? null,
             };
@@ -928,6 +1038,8 @@ export default function App() {
     deliveryNotes: string;
     paymentMethod: PaymentMethod;
     tipCents: number;
+    promoCode?: string;
+    discountCents?: number;
   }) => {
     if (!user || cart.length === 0) return;
     const normalizedPhone = truncate(normalizeKenyanPhone(payload.customerPhone), LIMITS.phoneMax);
@@ -948,6 +1060,27 @@ export default function App() {
     const orderId = sanitizeId(`ord-${Date.now()}-${Math.floor(Math.random() * 10000)}`);
     const subtotalCents = cart.reduce((sum, item) => sum + item.unitPriceCents * item.qty, 0);
     const itemCount = cart.reduce((sum, item) => sum + item.qty, 0);
+
+    let appliedPromoCode = '';
+    let appliedDiscountCents = 0;
+    if (payload.promoCode) {
+      const normalizedCode = payload.promoCode.trim().toUpperCase();
+      const promo = promotions.find(
+        (p) =>
+          p.active &&
+          p.code.toUpperCase() === normalizedCode &&
+          (!p.hotelId || p.hotelId === orderHotelId) &&
+          subtotalCents >= p.minOrderCents,
+      );
+      if (promo) {
+        appliedPromoCode = promo.code.toUpperCase();
+        appliedDiscountCents =
+          promo.discountType === 'percent'
+            ? Math.min(subtotalCents, Math.round((subtotalCents * promo.discountValue) / 100))
+            : Math.min(subtotalCents, Math.round(promo.discountValue));
+      }
+    }
+
     const deliveryFeeCents =
       payload.fulfillment === 'delivery' && subtotalCents > 0
         ? subtotalCents >= freeThreshold
@@ -955,7 +1088,10 @@ export default function App() {
           : fee
         : 0;
     const taxCents = Math.round(subtotalCents * VAT_RATE);
-    const totalCents = subtotalCents + deliveryFeeCents + taxCents + payload.tipCents;
+    const totalCents = Math.max(
+      0,
+      subtotalCents - appliedDiscountCents + deliveryFeeCents + taxCents + payload.tipCents,
+    );
     const estimatedMinutes =
       payload.fulfillment === 'pickup' ? (activeHotel?.pickupMinutes ?? 20) : 30;
 
@@ -971,7 +1107,7 @@ export default function App() {
     const orderCode = generateOrderCode();
     const orderDocPath = `orders/${orderId}`;
     try {
-      await setDoc(doc(db, 'orders', orderId), {
+      const orderDoc: Record<string, unknown> = {
         orderCode,
         userId: user.uid,
         hotelId: sanitizeId(orderHotelId),
@@ -982,6 +1118,7 @@ export default function App() {
         deliveryAddress: truncate(payload.deliveryAddress, LIMITS.addressMax),
         deliveryNotes: truncate(payload.deliveryNotes, LIMITS.notesMax),
         paymentMethod: payload.paymentMethod,
+        paymentStatus: 'pending',
         status: 'received',
         items,
         itemCount,
@@ -993,7 +1130,12 @@ export default function App() {
         estimatedMinutes,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (appliedPromoCode && appliedDiscountCents > 0) {
+        orderDoc.promoCode = appliedPromoCode;
+        orderDoc.discountCents = appliedDiscountCents;
+      }
+      await setDoc(doc(db, 'orders', orderId), orderDoc);
 
       await updateDoc(doc(db, 'users', user.uid), {
         phone: normalizedPhone,
@@ -1099,6 +1241,64 @@ export default function App() {
     }
   };
 
+  const handleSubmitSupportTicket = async (payload: {
+    category: SupportTicketCategory;
+    subject: string;
+    message: string;
+    orderCode?: string;
+    hotelName?: string;
+  }) => {
+    if (!user || !emailVerified) return;
+    const id = sanitizeId(`sup-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+    const path = `supportTickets/${id}`;
+    const docData: Record<string, unknown> = {
+      id,
+      userId: user.uid,
+      userName: truncate(user.displayName || user.email?.split('@')[0] || 'Customer', 80),
+      userEmail: truncate(user.email || 'unknown@cravio.co.ke', 120),
+      category: payload.category,
+      subject: truncate(payload.subject, 100),
+      message: truncate(payload.message, 1000),
+      status: 'open',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (payload.orderCode?.trim()) {
+      docData.orderCode = truncate(payload.orderCode, 16);
+    }
+    if (payload.hotelName?.trim()) {
+      docData.hotelName = truncate(payload.hotelName, 80);
+    }
+    try {
+      await setDoc(doc(db, 'supportTickets', id), docData);
+      showToast('Support request sent to Cravio');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+      throw error;
+    }
+  };
+
+  const handleUpdateSupportTicket = async (
+    ticketId: string,
+    payload: { status: SupportTicketStatus; adminReply: string },
+  ) => {
+    const path = `supportTickets/${ticketId}`;
+    try {
+      const updates: Record<string, unknown> = {
+        status: payload.status,
+        updatedAt: serverTimestamp(),
+      };
+      if (payload.adminReply.trim()) {
+        updates.adminReply = truncate(payload.adminReply, 1000);
+      }
+      await updateDoc(doc(db, 'supportTickets', ticketId), updates);
+      showToast('Support ticket updated');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+      throw error;
+    }
+  };
+
   const handleCancelOrder = async (orderId: string) => {
     const path = `orders/${orderId}`;
     try {
@@ -1107,6 +1307,40 @@ export default function App() {
         updatedAt: serverTimestamp(),
       });
       showToast('Order cancelled');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  };
+
+  const handleSavePaymentRef = async (orderId: string, rawRef: string) => {
+    const cleanRef = rawRef.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 24);
+    if (!cleanRef) return;
+    const path = `orders/${orderId}`;
+    try {
+      await updateDoc(doc(db, 'orders', orderId), {
+        paymentRef: cleanRef,
+        updatedAt: serverTimestamp(),
+      });
+      showToast(`M-Pesa code ${cleanRef} saved for verification`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+      throw error;
+    }
+  };
+
+  const handleTogglePaymentStatus = async (order: OrderRecord) => {
+    const nextStatus = order.paymentStatus === 'paid' ? 'pending' : 'paid';
+    const path = `orders/${order.id}`;
+    try {
+      await updateDoc(doc(db, 'orders', order.id), {
+        paymentStatus: nextStatus,
+        updatedAt: serverTimestamp(),
+      });
+      showToast(
+        nextStatus === 'paid'
+          ? `Payment verified for ${order.orderCode}`
+          : `Payment reset to pending for ${order.orderCode}`,
+      );
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
@@ -1837,6 +2071,15 @@ export default function App() {
             >
               Accounts
             </button>
+            <button
+              type="button"
+              onClick={() => setView('help')}
+              className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#171614] ${
+                view === 'help' ? 'text-[#171614] underline underline-offset-8 decoration-[#2D4F3C] decoration-2' : ''
+              }`}
+            >
+              Help
+            </button>
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -1884,13 +2127,13 @@ export default function App() {
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
                   <div className="lg:col-span-5 flex flex-col justify-center rounded-2xl bg-[#FAF9F7]/78 backdrop-blur-md border border-white/70 p-6 sm:p-8 shadow-xs">
                     <p className="text-xs font-medium text-[#2D4F3C]">
-                      Nyeri County · {activeHotels.length} local hotels open today
+                      Nyeri Town · {activeHotels.length} local {activeHotels.length === 1 ? 'hotel' : 'hotels'} open today
                     </p>
                     <h1 className="mt-3 font-display text-[clamp(2.25rem,4vw,3.5rem)] leading-[1.08] font-semibold tracking-tight text-[#171614]">
-                      Order from Nyeri&apos;s best hotels.
+                      Order from hotels around Nyeri Town.
                     </h1>
                     <p className="mt-4 text-[15px] md:text-base text-[#3F3C37] leading-relaxed max-w-md">
-                      Browse nyama choma lounges, Swahili kitchens, coffee bistros, wood-fired hearths, and chilled wines &amp; spirits across Nyeri Town, Ruring&apos;u, Kamakwa, and Gakere Road.
+                      Browse nyama choma lounges, Swahili kitchens, coffee bistros, wood-fired hearths, and chilled wines &amp; spirits around Nyeri Town.
                     </p>
 
                     <div className="mt-6 inline-flex p-1 rounded-lg bg-[#F2EFEA] self-start">
@@ -1931,19 +2174,21 @@ export default function App() {
                   </div>
 
                   <div className="lg:col-span-7">
-                    <div className="aspect-[16/10] lg:aspect-auto lg:h-full lg:min-h-[380px] w-full overflow-hidden rounded-2xl bg-[#EAE5DC]">
+                    <div className="group aspect-[16/10] lg:aspect-auto lg:h-full lg:min-h-[380px] w-full overflow-hidden rounded-2xl bg-[#EAE5DC] animate-hero-reveal">
                       {heroImgFailed ? (
                         <div className="w-full h-full flex items-center justify-center bg-[#EAE5DC] text-[#5C5852] p-8 text-center">
                           <span className="font-display text-2xl">Fresh from Nyeri kitchens daily.</span>
                         </div>
                       ) : (
-                        <img
-                          src={HERO_IMAGE}
-                          alt="Charcoal-grilled Kenyan nyama choma served with fresh kachumbari, lime wedges, and sea salt"
-                          referrerPolicy="no-referrer"
-                          onError={() => setHeroImgFailed(true)}
-                          className="w-full h-full object-cover"
-                        />
+                        <div className="w-full h-full animate-hero-zoom">
+                          <img
+                            src={HERO_IMAGE}
+                            alt="Charcoal-grilled Kenyan nyama choma served with fresh kachumbari, lime wedges, and sea salt"
+                            referrerPolicy="no-referrer"
+                            onError={() => setHeroImgFailed(true)}
+                            className="w-full h-full object-cover transition-transform duration-[1200ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.035]"
+                          />
+                        </div>
                       )}
                     </div>
                   </div>
@@ -2363,6 +2608,7 @@ export default function App() {
             loading={ordersLoading}
             onSignIn={openAuthModal}
             onCancelOrder={handleCancelOrder}
+            onSavePaymentRef={handleSavePaymentRef}
             onSubmitReview={handleSubmitReview}
             onReorder={handleReorder}
             onGoToMenu={() => setView('menu')}
@@ -2383,6 +2629,21 @@ export default function App() {
             onGoToMenu={() => setView('menu')}
           />
         )}
+
+        {view === 'help' && (
+          <HelpCenterView
+            user={user}
+            emailVerified={emailVerified}
+            orders={orders}
+            tickets={mySupportTickets}
+            loadingTickets={mySupportTicketsLoading}
+            onSignIn={openAuthModal}
+            onNavigate={setView}
+            onSubmitTicket={handleSubmitSupportTicket}
+          />
+        )}
+
+        {view === 'legal' && <LegalView onNavigate={setView} />}
 
         {view === 'account' && (
           <AccountView
@@ -2425,6 +2686,7 @@ export default function App() {
             menu={menu}
             onAdvanceOrder={handleAdvanceOrder}
             onUpdateOrderEta={handleUpdateOrderEta}
+            onTogglePaymentStatus={handleTogglePaymentStatus}
             onToggleAvailability={handleToggleAvailability}
             onUpdateHotelMpesa={updateHotelMpesa}
             onUpdateHotelDetails={updateHotelDetails}
@@ -2443,6 +2705,7 @@ export default function App() {
             hotelStaff={hotelStaff}
             customers={customers}
             promotions={promotions}
+            supportTickets={adminSupportTickets}
             menuSynced={menuSynced}
             hotelsSynced={hotelsSynced}
             onSeedHotels={seedHotels}
@@ -2458,6 +2721,7 @@ export default function App() {
             onCreatePromotion={handleCreatePromotion}
             onTogglePromotionActive={handleTogglePromotionActive}
             onDeletePromotion={handleDeletePromotion}
+            onUpdateSupportTicket={handleUpdateSupportTicket}
           />
         )}
       </main>
@@ -2491,6 +2755,20 @@ export default function App() {
               className="text-xs font-medium text-[#5C5852] hover:text-[#171614]"
             >
               Saved addresses
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('help')}
+              className="text-xs font-medium text-[#5C5852] hover:text-[#171614]"
+            >
+              Help Center
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('legal')}
+              className="text-xs font-medium text-[#5C5852] hover:text-[#171614]"
+            >
+              Terms &amp; Privacy
             </button>
             <PWAInstallButton compact />
             <button
@@ -2667,6 +2945,7 @@ export default function App() {
         onRefreshVerification={handleRefreshVerification}
         savedAddresses={addresses}
         defaultPhone={userPhone}
+        promotions={promotions}
         onPlaceOrder={handlePlaceOrder}
       />
 

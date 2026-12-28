@@ -14,6 +14,8 @@ import type {
   OrderRecord,
   OrderReviewRecord,
   PromotionRecord,
+  SupportTicketRecord,
+  SupportTicketStatus,
   UserProfile,
 } from '../types';
 import { StarRatingDisplay } from './StarRating';
@@ -26,6 +28,7 @@ interface AdminDashboardViewProps {
   hotelStaff: HotelStaffRecord[];
   customers: UserProfile[];
   promotions: PromotionRecord[];
+  supportTickets: SupportTicketRecord[];
   menuSynced: boolean;
   hotelsSynced: boolean;
   onSeedHotels: () => Promise<void>;
@@ -54,6 +57,10 @@ interface AdminDashboardViewProps {
   }) => Promise<void>;
   onTogglePromotionActive: (promo: PromotionRecord) => Promise<void>;
   onDeletePromotion: (promoId: string) => Promise<void>;
+  onUpdateSupportTicket: (
+    ticketId: string,
+    payload: { status: SupportTicketStatus; adminReply: string },
+  ) => Promise<void>;
 }
 
 const NEXT_STATUS_MAP: Record<OrderStatus, { next: OrderStatus; label: string } | null> = {
@@ -73,6 +80,7 @@ export function AdminDashboardView({
   hotelStaff,
   customers,
   promotions,
+  supportTickets,
   menuSynced,
   hotelsSynced,
   onSeedHotels,
@@ -88,10 +96,16 @@ export function AdminDashboardView({
   onCreatePromotion,
   onTogglePromotionActive,
   onDeletePromotion,
+  onUpdateSupportTicket,
 }: AdminDashboardViewProps) {
   const [tab, setTab] = useState<
-    'analytics' | 'restaurants' | 'customers' | 'staff' | 'orders' | 'menus' | 'promotions' | 'reviews'
+    'analytics' | 'restaurants' | 'customers' | 'staff' | 'orders' | 'menus' | 'promotions' | 'reviews' | 'support'
   >('analytics');
+  const [supportFilter, setSupportFilter] = useState<'all' | SupportTicketStatus>('all');
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [statusDrafts, setStatusDrafts] = useState<Record<string, SupportTicketStatus>>({});
+  const [savingTicketId, setSavingTicketId] = useState<string | null>(null);
+  const [ticketError, setTicketError] = useState('');
   const [analyticsRange, setAnalyticsRange] = useState<'today' | '7d' | '30d' | 'all'>('30d');
   const [filterHotelId, setFilterHotelId] = useState<string>('all');
   const [reviewRatingFilter, setReviewRatingFilter] = useState<'all' | '5' | '4plus' | '3down'>('all');
@@ -570,6 +584,10 @@ export function AdminDashboardView({
                 { key: 'menus', label: 'Menus' },
                 { key: 'promotions', label: `Promotions (${promotions.length})` },
                 { key: 'reviews', label: `Reviews (${reviews.length})` },
+                {
+                  key: 'support',
+                  label: `Support (${supportTickets.filter((t) => t.status !== 'resolved').length})`,
+                },
               ] as const
             ).map((opt) => (
               <button
@@ -1848,6 +1866,160 @@ export function AdminDashboardView({
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {tab === 'support' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-[#5C5852]">
+              Customer requests submitted through the Cravio Help Center. Replies sync live to the customer&apos;s Help Center.
+            </p>
+            <div className="inline-flex flex-wrap gap-1 p-1 rounded-lg bg-[#F2EFEA]">
+              {(
+                [
+                  { key: 'all', label: `All (${supportTickets.length})` },
+                  { key: 'open', label: `Open (${supportTickets.filter((t) => t.status === 'open').length})` },
+                  {
+                    key: 'in_progress',
+                    label: `In progress (${supportTickets.filter((t) => t.status === 'in_progress').length})`,
+                  },
+                  {
+                    key: 'resolved',
+                    label: `Resolved (${supportTickets.filter((t) => t.status === 'resolved').length})`,
+                  },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setSupportFilter(opt.key)}
+                  className={`min-h-[32px] px-2.5 rounded-md text-xs font-medium whitespace-nowrap ${
+                    supportFilter === opt.key ? 'bg-white text-[#171614] shadow-xs' : 'text-[#5C5852]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {ticketError && (
+            <p className="text-xs text-[#9E2A2B] font-medium" role="alert">
+              {ticketError}
+            </p>
+          )}
+
+          {(() => {
+            const visibleTickets = supportTickets.filter(
+              (t) => supportFilter === 'all' || t.status === supportFilter,
+            );
+            if (visibleTickets.length === 0) {
+              return (
+                <div className="bg-white border border-[#E5E1D8] rounded-2xl p-8 text-center text-sm text-[#5C5852]">
+                  No support requests matching this filter.
+                </div>
+              );
+            }
+            return (
+              <div className="space-y-4">
+                {visibleTickets.map((ticket) => {
+                  const replyValue = replyDrafts[ticket.id] ?? ticket.adminReply ?? '';
+                  const statusValue = statusDrafts[ticket.id] ?? ticket.status;
+                  const saving = savingTicketId === ticket.id;
+                  return (
+                    <article
+                      key={ticket.id}
+                      className="bg-white border border-[#E5E1D8] rounded-2xl p-5 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                          <h3 className="text-sm font-semibold text-[#171614]">
+                            {ticket.subject}
+                          </h3>
+                          <p className="mt-0.5 text-xs text-[#5C5852]">
+                            {ticket.userName} ({ticket.userEmail}) · {ticket.category.replace('_', ' ')}
+                            {ticket.orderCode ? ` · Order ${ticket.orderCode}` : ''}
+                            {ticket.hotelName ? ` (${ticket.hotelName})` : ''}
+                          </p>
+                        </div>
+                        <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-md border border-[#E5E1D8] bg-[#FAF9F7] text-[#5C5852] capitalize">
+                          {ticket.status.replace('_', ' ')}
+                        </span>
+                      </div>
+
+                      <p className="text-sm text-[#171614] bg-[#FAF9F7] rounded-xl p-3.5 leading-relaxed whitespace-pre-wrap">
+                        {ticket.message}
+                      </p>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 pt-2 border-t border-[#E5E1D8]">
+                        <div className="sm:col-span-3">
+                          <label className="block text-[11px] font-medium text-[#5C5852] mb-1">
+                            Status
+                          </label>
+                          <select
+                            value={statusValue}
+                            onChange={(e) =>
+                              setStatusDrafts((prev) => ({
+                                ...prev,
+                                [ticket.id]: e.target.value as SupportTicketStatus,
+                              }))
+                            }
+                            className="w-full min-h-[40px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-2.5 text-xs"
+                          >
+                            <option value="open">Open</option>
+                            <option value="in_progress">In progress</option>
+                            <option value="resolved">Resolved</option>
+                          </select>
+                        </div>
+                        <div className="sm:col-span-9 space-y-2">
+                          <label className="block text-[11px] font-medium text-[#5C5852]">
+                            Official reply to customer
+                          </label>
+                          <textarea
+                            rows={2}
+                            maxLength={1000}
+                            value={replyValue}
+                            onChange={(e) =>
+                              setReplyDrafts((prev) => ({
+                                ...prev,
+                                [ticket.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Write your reply to the customer..."
+                            className="w-full rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 py-2 text-xs text-[#171614] resize-none"
+                          />
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={async () => {
+                                setTicketError('');
+                                setSavingTicketId(ticket.id);
+                                try {
+                                  await onUpdateSupportTicket(ticket.id, {
+                                    status: statusValue,
+                                    adminReply: replyValue.trim().slice(0, 1000),
+                                  });
+                                } catch {
+                                  setTicketError(`Could not update ticket "${ticket.subject}". Please try again.`);
+                                } finally {
+                                  setSavingTicketId(null);
+                                }
+                              }}
+                              className="min-h-[38px] px-4 rounded-lg bg-[#2D4F3C] text-white text-xs font-medium hover:bg-[#233E2F] disabled:opacity-60 transition-colors"
+                            >
+                              {saving ? 'Saving...' : 'Save reply & status'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            );
+          })()}
         </div>
       )}
     </section>

@@ -57,6 +57,10 @@ export interface OrderRecord {
   tipCents: number;
   totalCents: number;
   estimatedMinutes: number;
+  promoCode?: string;
+  discountCents?: number;
+  paymentStatus?: 'pending' | 'paid';
+  paymentRef?: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -133,4 +137,23 @@ export interface PromotionRecord {
   updatedAt?: Timestamp | null;
 }
 
-export type AppView = 'menu' | 'orders' | 'reviews' | 'hotel' | 'admin' | 'account';
+export type SupportTicketCategory = 'order_issue' | 'payment' | 'delivery' | 'account' | 'feedback';
+export type SupportTicketStatus = 'open' | 'in_progress' | 'resolved';
+
+export interface SupportTicketRecord {
+  id: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  category: SupportTicketCategory;
+  subject: string;
+  message: string;
+  orderCode?: string;
+  hotelName?: string;
+  status: SupportTicketStatus;
+  adminReply?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export type AppView = 'menu' | 'orders' | 'reviews' | 'help' | 'legal' | 'hotel' | 'admin' | 'account';

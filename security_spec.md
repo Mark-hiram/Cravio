@@ -8,8 +8,10 @@
 5. **Single System Admin & No Self-Assigned Privileges**: Only one verified system admin (`hirammarkkaranja@gmail.com`) is permitted. Clients cannot read or write `/admins/{adminUid}`, create/mutate `/hotelStaff/{staffEmail}`, or inject `role`/`isAdmin` fields into `/users/{userId}`.
 6. **Review Competitor Isolation**: Customers, guests, and system admins can view reviews across all restaurants; active hotel staff accounts can read only reviews belonging to their own `hotelId`.
 7. **Order Ownership & Status Lock**: Orders must be created with `userId == request.auth.uid`, `status == 'received'`, and `createdAt == updatedAt == request.time`. Customers may only transition their own order from `received` to `cancelled`. Terminal statuses (`completed`, `cancelled`) cannot be mutated.
-8. **Promotions Integrity**: `/promotions/{promoId}` is publicly readable; only verified system admins can create, update, or delete offers. Discount percentages are capped at 80%.
-9. **Verified Email**: Standard writes require `request.auth.token.email_verified == true`.
+8. **Promotions Integrity & Verified Redemption**: `/promotions/{promoId}` is publicly readable; only verified system admins can create, update, or delete offers. Discount percentages are capped at 80%. When an order applies a `promoCode`, `firestore.rules` verifies the promotion exists, is active, meets `minOrderCents`, matches `hotelId` if scoped, and caps `discountCents` to the true computed discount.
+9. **Manual Payment Verification**: Orders always start with `paymentStatus == 'pending'` (if provided). Customers may only attach their alphanumeric M-Pesa confirmation code (`paymentRef`) to their own non-cancelled order. Only the assigned hotel manager or the single verified system admin may toggle `paymentStatus` between `pending` and `paid`.
+10. **Verified Email**: Standard writes require `request.auth.token.email_verified == true`.
+11. **Support Ticket Isolation**: `/supportTickets/{ticketId}` is readable only by the owning customer or the single verified system admin. Customers may only create `open` tickets without an `adminReply`; only the system admin may update ticket `status` or post `adminReply`. Hard deletes are disabled.
 
 ## 2. Malicious Payloads (All Must Fail with `PERMISSION_DENIED`)
 1. **Unauthenticated order creation**: `POST /orders/ord_1` without auth token.

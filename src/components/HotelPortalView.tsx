@@ -10,6 +10,7 @@ import {
   Pencil,
   Phone,
   Plus,
+  Receipt,
   Search,
   Smartphone,
   Trash2,
@@ -29,6 +30,7 @@ import {
 } from '../lib/validation';
 import type { OrderRecord, OrderReviewRecord } from '../types';
 import { OrderChatDrawer } from './OrderChatDrawer';
+import { OrderReceiptModal } from './OrderReceiptModal';
 import { StarRatingDisplay } from './StarRating';
 
 interface HotelPortalViewProps {
@@ -44,6 +46,7 @@ interface HotelPortalViewProps {
   menu: Dish[];
   onAdvanceOrder: (orderId: string, nextStatus: OrderStatus) => Promise<void>;
   onUpdateOrderEta: (orderId: string, estimatedMinutes: number) => Promise<void>;
+  onTogglePaymentStatus: (order: OrderRecord) => Promise<void>;
   onToggleAvailability: (dish: Dish) => Promise<void>;
   onUpdateHotelMpesa: (hotel: Hotel, payload: HotelMpesaPayload) => Promise<void>;
   onUpdateHotelDetails: (
@@ -154,6 +157,7 @@ export function HotelPortalView({
   menu,
   onAdvanceOrder,
   onUpdateOrderEta,
+  onTogglePaymentStatus,
   onToggleAvailability,
   onUpdateHotelMpesa,
   onUpdateHotelDetails,
@@ -167,7 +171,10 @@ export function HotelPortalView({
   const [orderSearch, setOrderSearch] = useState('');
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
+  const [updatingPaymentId, setUpdatingPaymentId] = useState<string | null>(null);
+  const [copiedRefOrderId, setCopiedRefOrderId] = useState<string | null>(null);
   const [chatOrder, setChatOrder] = useState<OrderRecord | null>(null);
+  const [receiptOrder, setReceiptOrder] = useState<OrderRecord | null>(null);
 
   const [stockFilter, setStockFilter] = useState<StockFilter>('all');
   const [menuSearch, setMenuSearch] = useState('');
@@ -448,6 +455,22 @@ export function HotelPortalView({
     } finally {
       setUpdatingOrderId(null);
     }
+  };
+
+  const handleTogglePayment = async (order: OrderRecord) => {
+    setUpdatingPaymentId(order.id);
+    try {
+      await onTogglePaymentStatus(order);
+    } finally {
+      setUpdatingPaymentId(null);
+    }
+  };
+
+  const handleCopyPaymentRef = (orderId: string, ref: string) => {
+    void navigator.clipboard?.writeText(ref).then(() => {
+      setCopiedRefOrderId(orderId);
+      setTimeout(() => setCopiedRefOrderId((prev) => (prev === orderId ? null : prev)), 1800);
+    });
   };
 
   const handleToggleStock = async (dish: Dish) => {
@@ -835,17 +858,30 @@ export function HotelPortalView({
                               : 'Cash / Card'}
                           </p>
                         </div>
-                        <span
-                          className={`text-xs font-semibold ${
-                            order.status === 'cancelled'
-                              ? 'text-[#9E2A2B]'
-                              : order.status === 'completed'
-                                ? 'text-[#5C5852]'
-                                : 'text-[#2D4F3C]'
-                          }`}
-                        >
-                          {STATUS_LABELS[order.status]}
-                        </span>
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <span
+                            className={`text-xs font-semibold ${
+                              order.status === 'cancelled'
+                                ? 'text-[#9E2A2B]'
+                                : order.status === 'completed'
+                                  ? 'text-[#5C5852]'
+                                  : 'text-[#2D4F3C]'
+                            }`}
+                          >
+                            {STATUS_LABELS[order.status]}
+                          </span>
+                          {order.status !== 'cancelled' && (
+                            <span
+                              className={`px-2 py-0.5 rounded-md border text-[10px] font-medium ${
+                                order.paymentStatus === 'paid'
+                                  ? 'bg-[#EAF0EC] text-[#2D4F3C] border-[#2D4F3C]/20'
+                                  : 'bg-[#FAF3E0] text-[#8B6215] border-[#8B6215]/20'
+                              }`}
+                            >
+                              {order.paymentStatus === 'paid' ? 'Paid' : 'Pending'}
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       {/* Customer-facing live tracking stepper */}
@@ -956,6 +992,38 @@ export function HotelPortalView({
                           </li>
                         ))}
                       </ul>
+                      {(order.discountCents ?? 0) > 0 && (
+                        <p className="text-xs font-medium text-[#2D4F3C] tabular-nums">
+                          Promo discount{order.promoCode ? ` (${order.promoCode})` : ''}: −{formatMoney(order.discountCents ?? 0)}
+                        </p>
+                      )}
+                      {order.paymentRef && (
+                        <div className="flex items-center justify-between gap-2 rounded-lg border border-[#2D4F3C]/20 bg-[#F4F7F5] px-3 py-2 text-xs">
+                          <span className="text-[#5C5852]">
+                            M-Pesa Ref:{' '}
+                            <span className="font-mono font-semibold text-[#171614]">
+                              {order.paymentRef}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyPaymentRef(order.id, order.paymentRef!)}
+                            className="inline-flex items-center gap-1 text-[#2D4F3C] font-medium hover:underline"
+                          >
+                            {copiedRefOrderId === order.id ? (
+                              <>
+                                <Check className="w-3 h-3" />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     {/* Footer: Total, live ETA adjustment, status transition */}
@@ -1042,14 +1110,43 @@ export function HotelPortalView({
                         </div>
                       )}
 
-                      <button
-                        type="button"
-                        onClick={() => setChatOrder(order)}
-                        className="w-full min-h-[38px] px-3 rounded-lg border border-[#2D4F3C]/30 bg-[#F4F7F5] text-xs font-medium text-[#2D4F3C] hover:bg-[#EAF0EC] transition-colors inline-flex items-center justify-center gap-1.5"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Chat with {order.customerName}</span>
-                      </button>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setChatOrder(order)}
+                          className="min-h-[38px] px-3 rounded-lg border border-[#2D4F3C]/30 bg-[#F4F7F5] text-xs font-medium text-[#2D4F3C] hover:bg-[#EAF0EC] transition-colors inline-flex items-center justify-center gap-1.5"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span className="truncate">Chat</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setReceiptOrder(order)}
+                          className="min-h-[38px] px-3 rounded-lg border border-[#E5E1D8] bg-white text-xs font-medium text-[#171614] hover:bg-[#F2EFEA] transition-colors inline-flex items-center justify-center gap-1.5"
+                        >
+                          <Receipt className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>Receipt</span>
+                        </button>
+                      </div>
+
+                      {order.status !== 'cancelled' && (
+                        <button
+                          type="button"
+                          disabled={updatingPaymentId === order.id}
+                          onClick={() => handleTogglePayment(order)}
+                          className={`w-full min-h-[36px] px-3 rounded-lg border text-xs font-medium transition-colors disabled:opacity-60 ${
+                            order.paymentStatus === 'paid'
+                              ? 'border-[#E5E1D8] bg-[#FAF9F7] text-[#5C5852] hover:bg-[#F2EFEA]'
+                              : 'border-[#2D4F3C]/30 bg-white text-[#2D4F3C] hover:bg-[#EAF0EC]'
+                          }`}
+                        >
+                          {updatingPaymentId === order.id
+                            ? 'Updating payment...'
+                            : order.paymentStatus === 'paid'
+                              ? 'Mark payment pending'
+                              : 'Mark payment paid'}
+                        </button>
+                      )}
                     </div>
                   </article>
                 );
@@ -1928,6 +2025,11 @@ export function HotelPortalView({
         currentUserId={currentUserId}
         senderRole={isSystemAdmin ? 'admin' : 'hotel'}
         senderName={isSystemAdmin ? currentUserName || 'Cravio Support' : hotel.name}
+      />
+      <OrderReceiptModal
+        order={receiptOrder}
+        hotel={hotel}
+        onClose={() => setReceiptOrder(null)}
       />
     </section>
   );

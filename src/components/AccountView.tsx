@@ -3,6 +3,7 @@ import type { User } from 'firebase/auth';
 import {
   Building2,
   Heart,
+  LifeBuoy,
   LocateFixed,
   LogOut,
   MapPin,
@@ -277,8 +278,16 @@ export function AccountView({
         </div>
       </div>
 
-      {/* Tiny discreet System Admin entry */}
-      <div className="flex justify-end -mt-4">
+      {/* Help Center shortcut & discreet System Admin entry */}
+      <div className="flex items-center justify-between -mt-4">
+        <button
+          type="button"
+          onClick={() => onNavigate('help')}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#2D4F3C] hover:underline"
+        >
+          <LifeBuoy className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+          <span>Need help? Open Help Center</span>
+        </button>
         <button
           type="button"
           onClick={() => (role === 'admin' ? onNavigate('admin') : onSignIn())}

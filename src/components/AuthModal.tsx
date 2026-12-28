@@ -23,7 +23,24 @@ export function formatAuthError(error: unknown): string {
       ? String((error as { code?: unknown }).code)
       : '';
 
+  console.error('[Cravio Auth Error]', code || 'unknown-code', error);
+
   switch (code) {
+    case 'auth/unauthorized-domain': {
+      const host =
+        typeof window !== 'undefined' && window.location?.hostname
+          ? window.location.hostname
+          : 'this domain';
+      return `Sign-in is not authorized on "${host}" yet. An admin must add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`;
+    }
+    case 'auth/invalid-api-key':
+      return 'Invalid Firebase API key. Please verify that apiKey in firebase-applet-config.json matches your Firebase project.';
+    case 'auth/internal-error':
+      return 'Authentication service encountered an internal error. Check your Firebase project configuration and try again.';
+    case 'auth/operation-not-supported-in-this-environment':
+      return 'This sign-in method is not supported in your current browser environment. Try opening the site in a standard browser tab (HTTPS).';
+    case 'auth/web-storage-unsupported':
+      return 'Your browser has blocked or disabled web storage (cookies/localStorage), which is required to sign in. Enable storage and try again.';
     case 'auth/operation-not-allowed':
       return 'Email & password sign-in is not enabled yet in Firebase Console. Use Google sign-in for now, or enable Email/Password under Authentication → Sign-in method.';
     case 'auth/invalid-credential':
@@ -47,10 +64,21 @@ export function formatAuthError(error: unknown): string {
       return 'This email is already linked to another sign-in method. Try signing in with Google.';
     case 'auth/network-request-failed':
       return 'Network error. Check your internet connection and try again.';
-    default:
-      return error instanceof Error && error.message
-        ? error.message.replace(/^Firebase:\s*/i, '').replace(/\s*\(auth\/[^)]+\)\.?/i, '')
+    default: {
+      const cleaned =
+        error instanceof Error && error.message
+          ? error.message
+              .replace(/^Firebase:\s*/i, '')
+              .replace(/\s*\(auth\/[^)]+\)\.?/i, '')
+              .trim()
+          : '';
+      if (cleaned && !/^error\.?$/i.test(cleaned)) {
+        return cleaned;
+      }
+      return code
+        ? `Could not complete sign-in (${code}). Please try again.`
         : 'Could not complete sign-in. Please try again.';
+    }
   }
 }
 

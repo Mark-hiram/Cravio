@@ -401,6 +401,24 @@
         "estimatedMinutes": {
           "type": "integer"
         },
+        "promoCode": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9_-]+$"
+        },
+        "discountCents": {
+          "type": "integer"
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["pending", "paid"]
+        },
+        "paymentRef": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9]+$",
+          "description": "Optional customer-entered M-Pesa confirmation code for manual Paybill/Till verification."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -656,6 +674,74 @@
         }
       },
       "required": ["orderId", "senderId", "senderRole", "senderName", "text", "createdAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "A customer help center request visible strictly to its owner and the single verified system admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "userEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": ["order_issue", "payment", "delivery", "account", "feedback"]
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 100
+        },
+        "message": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 1000
+        },
+        "orderCode": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "hotelName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "in_progress", "resolved"]
+        },
+        "adminReply": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "userId", "userName", "userEmail", "category", "subject", "message", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -702,6 +788,10 @@
     "/promotions/{promoId}": {
       "schema": { "$ref": "#/entities/Promotion" },
       "description": "Public promotional offers; writes restricted strictly to verified system admins."
+    },
+    "/supportTickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Customer Help Center support tickets isolated strictly to the ticket owner and the single verified system admin."
     }
   }
 }

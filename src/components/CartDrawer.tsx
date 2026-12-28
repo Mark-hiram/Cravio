@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, LocateFixed, Minus, Plus, Trash2, X, ShoppingBag } from 'lucide-react';
+import { Check, Copy, LocateFixed, Minus, Plus, Tag, Trash2, X, ShoppingBag } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { formatGpsAddress, getCurrentGpsPosition } from '../lib/gps';
 import {
@@ -15,7 +15,7 @@ import {
   VAT_RATE,
 } from '../lib/validation';
 import type { Hotel } from '../data/hotels';
-import type { CartItem, SavedAddress } from '../types';
+import type { CartItem, PromotionRecord, SavedAddress } from '../types';
 import { EmailVerificationNotice } from './AuthModal';
 
 interface CartDrawerProps {
@@ -36,6 +36,7 @@ interface CartDrawerProps {
   onRefreshVerification: () => Promise<boolean>;
   savedAddresses: SavedAddress[];
   defaultPhone?: string;
+  promotions?: PromotionRecord[];
   onPlaceOrder: (payload: {
     customerName: string;
     customerPhone: string;
@@ -44,6 +45,8 @@ interface CartDrawerProps {
     deliveryNotes: string;
     paymentMethod: PaymentMethod;
     tipCents: number;
+    promoCode?: string;
+    discountCents?: number;
   }) => Promise<void>;
 }
 
@@ -72,6 +75,7 @@ export function CartDrawer({
   onRefreshVerification,
   savedAddresses,
   defaultPhone = '',
+  promotions = [],
   onPlaceOrder,
 }: CartDrawerProps) {
   const [step, setStep] = useState<'bag' | 'checkout'>('bag');
@@ -81,6 +85,9 @@ export function CartDrawer({
   const [deliveryNotes, setDeliveryNotes] = useState('');
   const [paymentChoice, setPaymentChoice] = useState<'mpesa' | 'cash'>('mpesa');
   const [tipCents, setTipCents] = useState(5000);
+  const [promoInput, setPromoInput] = useState('');
+  const [appliedPromoCode, setAppliedPromoCode] = useState('');
+  const [promoError, setPromoError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [locating, setLocating] = useState(false);
   const [gpsError, setGpsError] = useState('');
@@ -153,6 +160,30 @@ export function CartDrawer({
 
   const subtotalCents = items.reduce((sum, item) => sum + item.unitPriceCents * item.qty, 0);
   const itemCount = items.reduce((sum, item) => sum + item.qty, 0);
+  const currentHotelId = activeHotel?.id ?? items[0]?.hotelId ?? '';
+
+  const eligiblePromotions = promotions.filter(
+    (p) => p.active && (!p.hotelId || p.hotelId === currentHotelId),
+  );
+
+  const matchedAppliedPromo = appliedPromoCode
+    ? promotions.find((p) => p.code.toUpperCase() === appliedPromoCode.toUpperCase())
+    : undefined;
+
+  const appliedPromoValid = Boolean(
+    matchedAppliedPromo &&
+      matchedAppliedPromo.active &&
+      (!matchedAppliedPromo.hotelId || matchedAppliedPromo.hotelId === currentHotelId) &&
+      subtotalCents >= matchedAppliedPromo.minOrderCents,
+  );
+
+  const discountCents =
+    appliedPromoValid && matchedAppliedPromo
+      ? matchedAppliedPromo.discountType === 'percent'
+        ? Math.min(subtotalCents, Math.round((subtotalCents * matchedAppliedPromo.discountValue) / 100))
+        : Math.min(subtotalCents, Math.round(matchedAppliedPromo.discountValue))
+      : 0;
+
   const deliveryFeeCents =
     fulfillment === 'delivery' && subtotalCents > 0
       ? subtotalCents >= hotelFreeThreshold
@@ -160,9 +191,40 @@ export function CartDrawer({
         : hotelDeliveryFee
       : 0;
   const taxCents = Math.round(subtotalCents * VAT_RATE);
-  const totalCents = subtotalCents + deliveryFeeCents + taxCents + tipCents;
+  const totalCents = Math.max(0, subtotalCents - discountCents + deliveryFeeCents + taxCents + tipCents);
 
   const freeDeliveryRemaining = Math.max(0, hotelFreeThreshold - subtotalCents);
+
+  const applyPromoCode = (rawCode: string) => {
+    setPromoError('');
+    const normalized = rawCode.trim().toUpperCase();
+    if (!normalized) {
+      setPromoError('Enter a promo code to apply.');
+      return;
+    }
+    const found = promotions.find((p) => p.code.toUpperCase() === normalized);
+    if (!found) {
+      setPromoError(`Promo code "${normalized}" was not found.`);
+      return;
+    }
+    if (!found.active) {
+      setPromoError(`Promo code "${found.code}" is currently paused.`);
+      return;
+    }
+    if (found.hotelId && found.hotelId !== currentHotelId) {
+      setPromoError(`"${found.code}" is only valid at its assigned restaurant.`);
+      return;
+    }
+    if (subtotalCents < found.minOrderCents) {
+      setPromoError(
+        `Add ${formatMoney(found.minOrderCents - subtotalCents)} more to use "${found.code}".`,
+      );
+      return;
+    }
+    setAppliedPromoCode(found.code.toUpperCase());
+    setPromoInput(found.code.toUpperCase());
+    setPromoError('');
+  };
 
   const handleProceed = () => {
     setFormError('');
@@ -239,9 +301,14 @@ export function CartDrawer({
         deliveryNotes: notes,
         paymentMethod,
         tipCents,
+        promoCode: appliedPromoValid && matchedAppliedPromo ? matchedAppliedPromo.code.toUpperCase() : undefined,
+        discountCents: discountCents > 0 ? discountCents : undefined,
       });
       setStep('bag');
       setDeliveryNotes('');
+      setAppliedPromoCode('');
+      setPromoInput('');
+      setPromoError('');
       onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to place order. Please try again.';
@@ -631,6 +698,97 @@ export function CartDrawer({
                 />
               </div>
 
+              <div className="pt-4 border-t border-[#E5E1D8] space-y-2.5">
+                <div className="flex items-baseline justify-between">
+                  <h3 className="text-sm font-semibold text-[#171614] inline-flex items-center gap-1.5">
+                    <Tag className="w-3.5 h-3.5 text-[#2D4F3C]" aria-hidden="true" />
+                    <span>Promo code</span>
+                  </h3>
+                  {appliedPromoValid && matchedAppliedPromo && (
+                    <span className="text-xs font-medium text-[#2D4F3C] tabular-nums">
+                      −{formatMoney(discountCents)}
+                    </span>
+                  )}
+                </div>
+
+                {appliedPromoValid && matchedAppliedPromo ? (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-[#2D4F3C]/30 bg-[#EAF0EC] px-3 py-2 text-xs">
+                    <div className="min-w-0">
+                      <span className="font-mono font-semibold text-[#171614]">
+                        {matchedAppliedPromo.code}
+                      </span>
+                      <span className="text-[#5C5852]"> · {matchedAppliedPromo.title}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAppliedPromoCode('');
+                        setPromoInput('');
+                        setPromoError('');
+                      }}
+                      className="text-xs font-medium text-[#9E2A2B] hover:underline shrink-0"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      maxLength={24}
+                      value={promoInput}
+                      onChange={(e) => {
+                        setPromoInput(e.target.value.toUpperCase());
+                        if (promoError) setPromoError('');
+                      }}
+                      placeholder="Enter promo code"
+                      aria-label="Promo code"
+                      className="flex-1 min-h-[40px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-xs font-mono uppercase text-[#171614] focus:outline-none focus:ring-2 focus:ring-[#2D4F3C]/30 focus:border-[#2D4F3C]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => applyPromoCode(promoInput)}
+                      className="min-h-[40px] px-4 rounded-lg border border-[#2D4F3C]/30 bg-white text-xs font-medium text-[#2D4F3C] hover:bg-[#EAF0EC] transition-colors whitespace-nowrap"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                )}
+
+                {promoError && (
+                  <p className="text-xs text-[#9E2A2B]" role="alert">
+                    {promoError}
+                  </p>
+                )}
+
+                {!appliedPromoValid && appliedPromoCode && matchedAppliedPromo && (
+                  <p className="text-xs text-[#8B6215]">
+                    {matchedAppliedPromo.code} requires at least {formatMoney(matchedAppliedPromo.minOrderCents)} subtotal.
+                  </p>
+                )}
+
+                {!appliedPromoValid && eligiblePromotions.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {eligiblePromotions.slice(0, 4).map((promo) => (
+                      <button
+                        key={promo.id}
+                        type="button"
+                        onClick={() => applyPromoCode(promo.code)}
+                        className="inline-flex items-center gap-1 min-h-[28px] px-2.5 rounded-md border border-[#E5E1D8] bg-[#FAF9F7] hover:border-[#2D4F3C]/40 hover:bg-[#EAF0EC]/60 text-[11px] text-[#5C5852] transition-colors"
+                      >
+                        <span className="font-mono font-semibold text-[#171614]">{promo.code}</span>
+                        <span>
+                          ·{' '}
+                          {promo.discountType === 'percent'
+                            ? `${promo.discountValue}% off`
+                            : `${formatMoney(promo.discountValue)} off`}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="pt-4 border-t border-[#E5E1D8]">
                 <div className="flex items-baseline justify-between mb-2">
                   <h3 className="text-sm font-semibold text-[#171614]">Rider tip</h3>
@@ -769,6 +927,12 @@ export function CartDrawer({
                   <span>Subtotal</span>
                   <span className="tabular-nums">{formatMoney(subtotalCents)}</span>
                 </div>
+                {discountCents > 0 && (
+                  <div className="flex justify-between text-[#2D4F3C] font-medium">
+                    <span>Promo ({matchedAppliedPromo?.code})</span>
+                    <span className="tabular-nums">−{formatMoney(discountCents)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span>{fulfillment === 'delivery' ? 'Delivery fee' : 'Pickup'}</span>
                   <span className="tabular-nums">

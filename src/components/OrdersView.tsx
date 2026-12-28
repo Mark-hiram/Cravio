@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { Check, Clock, Copy, MessageCircle, RotateCcw, Star } from 'lucide-react';
+import { Check, Clock, Copy, MessageCircle, Receipt, RotateCcw, Search, Star } from 'lucide-react';
 import type { Hotel } from '../data/hotels';
 import { formatMoney, type OrderStatus } from '../lib/validation';
 import type { OrderRecord, OrderReviewRecord } from '../types';
 import { OrderChatDrawer } from './OrderChatDrawer';
+import { OrderReceiptModal } from './OrderReceiptModal';
 import { StarRatingDisplay, StarRatingInput } from './StarRating';
 
 interface OrdersViewProps {
@@ -15,6 +16,7 @@ interface OrdersViewProps {
   loading: boolean;
   onSignIn: () => void;
   onCancelOrder: (orderId: string) => Promise<void>;
+  onSavePaymentRef: (orderId: string, paymentRef: string) => Promise<void>;
   onSubmitReview: (
     order: OrderRecord,
     payload: { foodRating: number; serviceRating: number; comment: string },
@@ -78,6 +80,7 @@ export function OrdersView({
   loading,
   onSignIn,
   onCancelOrder,
+  onSavePaymentRef,
   onSubmitReview,
   onReorder,
   onGoToMenu,
@@ -89,13 +92,68 @@ export function OrdersView({
   const [savingReview, setSavingReview] = useState(false);
   const [reviewError, setReviewError] = useState('');
   const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
+  const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
   const [chatOrder, setChatOrder] = useState<OrderRecord | null>(null);
+  const [receiptOrder, setReceiptOrder] = useState<OrderRecord | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'completed' | 'cancelled'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [refDrafts, setRefDrafts] = useState<Record<string, string>>({});
+  const [savingRefId, setSavingRefId] = useState<string | null>(null);
+  const [refErrors, setRefErrors] = useState<Record<string, string>>({});
+
+  const filteredOrders = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (statusFilter === 'active' && (o.status === 'completed' || o.status === 'cancelled')) {
+        return false;
+      }
+      if (statusFilter === 'completed' && o.status !== 'completed') return false;
+      if (statusFilter === 'cancelled' && o.status !== 'cancelled') return false;
+      if (!q) return true;
+      return (
+        o.orderCode.toLowerCase().includes(q) ||
+        (o.hotelName ?? '').toLowerCase().includes(q) ||
+        o.items.some((item) => item.name.toLowerCase().includes(q))
+      );
+    });
+  }, [orders, statusFilter, searchQuery]);
 
   const handleCopyNumber = (orderId: string, num: string) => {
     void navigator.clipboard?.writeText(num).then(() => {
       setCopiedOrderId(orderId);
       setTimeout(() => setCopiedOrderId((prev) => (prev === orderId ? null : prev)), 1800);
     });
+  };
+
+  const handleCopyOrderCode = (orderId: string, code: string) => {
+    void navigator.clipboard?.writeText(code).then(() => {
+      setCopiedCodeId(orderId);
+      setTimeout(() => setCopiedCodeId((prev) => (prev === orderId ? null : prev)), 1800);
+    });
+  };
+
+  const handleSubmitPaymentRef = async (order: OrderRecord) => {
+    const raw = (refDrafts[order.id] ?? order.paymentRef ?? '').trim().toUpperCase().replace(/\s+/g, '');
+    if (!raw || !/^[A-Z0-9]{6,24}$/.test(raw)) {
+      setRefErrors((prev) => ({
+        ...prev,
+        [order.id]: 'Enter a valid M-Pesa confirmation code (6–24 letters/digits, e.g. TKA1B2C3D4).',
+      }));
+      return;
+    }
+    setRefErrors((prev) => ({ ...prev, [order.id]: '' }));
+    setSavingRefId(order.id);
+    try {
+      await onSavePaymentRef(order.id, raw);
+      setRefDrafts((prev) => ({ ...prev, [order.id]: raw }));
+    } catch {
+      setRefErrors((prev) => ({
+        ...prev,
+        [order.id]: 'Could not save confirmation code right now. Please try again.',
+      }));
+    } finally {
+      setSavingRefId(null);
+    }
   };
 
   const startReview = (orderId: string, existing?: OrderReviewRecord) => {
@@ -192,14 +250,76 @@ export function OrdersView({
           </button>
         </div>
       ) : (
-        <div className="mt-6 space-y-6">
-          {orders.map((order) => {
+        <div className="mt-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="inline-flex flex-wrap gap-1 p-1 rounded-lg bg-[#F2EFEA] self-start">
+              {(
+                [
+                  { key: 'all', label: `All (${orders.length})` },
+                  {
+                    key: 'active',
+                    label: `Active (${orders.filter((o) => o.status !== 'completed' && o.status !== 'cancelled').length})`,
+                  },
+                  {
+                    key: 'completed',
+                    label: `Completed (${orders.filter((o) => o.status === 'completed').length})`,
+                  },
+                  {
+                    key: 'cancelled',
+                    label: `Cancelled (${orders.filter((o) => o.status === 'cancelled').length})`,
+                  },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setStatusFilter(opt.key)}
+                  className={`min-h-[34px] px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap tabular-nums ${
+                    statusFilter === opt.key
+                      ? 'bg-white text-[#171614] shadow-xs'
+                      : 'text-[#5C5852] hover:text-[#171614]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative sm:w-64">
+              <Search
+                className="w-4 h-4 text-[#807A71] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search code, hotel, or dish..."
+                aria-label="Search orders"
+                className="w-full min-h-[38px] rounded-lg border border-[#E5E1D8] bg-white pl-9 pr-3 text-xs text-[#171614] focus:outline-none focus:ring-2 focus:ring-[#2D4F3C]/30 focus:border-[#2D4F3C]"
+              />
+            </div>
+          </div>
+
+          {filteredOrders.length === 0 ? (
+            <div className="bg-white border border-[#E5E1D8] rounded-2xl p-10 text-center">
+              <p className="text-sm font-semibold text-[#171614]">No matching orders</p>
+              <p className="mt-1 text-xs text-[#5C5852]">
+                Try switching the status filter or clearing your search.
+              </p>
+            </div>
+          ) : null}
+
+          <div className="space-y-6">
+          {filteredOrders.map((order) => {
             const steps = order.fulfillment === 'pickup' ? PICKUP_STEPS : DELIVERY_STEPS;
             const currentIdx = steps.findIndex((s) => s.key === order.status);
             const isCancelled = order.status === 'cancelled';
             const isCompleted = order.status === 'completed';
             const existingReview = reviewsByOrderId[order.id];
             const reviewFormOpen = openReviewOrderId === order.id;
+            const isPaid = order.paymentStatus === 'paid';
+            const discountCents = order.discountCents ?? 0;
 
             return (
               <article
@@ -208,17 +328,31 @@ export function OrdersView({
               >
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div>
-                    <p className="text-xs text-[#5C5852] tabular-nums">
-                      <span className="font-mono text-[#171614] font-medium">{order.orderCode}</span>
+                    <p className="text-xs text-[#5C5852] tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="font-mono text-[#171614] font-medium">{order.orderCode}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyOrderCode(order.id, order.orderCode)}
+                          aria-label={`Copy order code ${order.orderCode}`}
+                          className="p-0.5 rounded text-[#807A71] hover:text-[#2D4F3C]"
+                        >
+                          {copiedCodeId === order.id ? (
+                            <Check className="w-3 h-3 text-[#2D4F3C]" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                        </button>
+                      </span>
                       {order.hotelName ? (
                         <>
-                          <span aria-hidden="true"> · </span>
+                          <span aria-hidden="true">·</span>
                           <span className="text-[#171614] font-medium">{order.hotelName}</span>
                         </>
                       ) : null}
-                      <span aria-hidden="true"> · </span>
+                      <span aria-hidden="true">·</span>
                       <span>{order.fulfillment === 'delivery' ? 'Delivery' : 'Pickup'}</span>
-                      <span aria-hidden="true"> · </span>
+                      <span aria-hidden="true">·</span>
                       <span>{formatOrderTime(order)}</span>
                     </p>
                     <h2 className="mt-1.5 font-display text-xl font-semibold text-[#171614]">
@@ -230,9 +364,22 @@ export function OrdersView({
                       </p>
                     )}
                   </div>
-                  <span className="text-base font-semibold text-[#171614] tabular-nums">
-                    {formatMoney(order.totalCents)}
-                  </span>
+                  <div className="text-right shrink-0 space-y-1">
+                    <span className="block text-base font-semibold text-[#171614] tabular-nums">
+                      {formatMoney(order.totalCents)}
+                    </span>
+                    {!isCancelled && (
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded-md border text-[11px] font-medium ${
+                          isPaid
+                            ? 'bg-[#EAF0EC] text-[#2D4F3C] border-[#2D4F3C]/20'
+                            : 'bg-[#FAF3E0] text-[#8B6215] border-[#8B6215]/20'
+                        }`}
+                      >
+                        {isPaid ? 'Paid · Verified' : 'Payment pending'}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 {!isCancelled && (
@@ -289,6 +436,11 @@ export function OrdersView({
                       </li>
                     ))}
                   </ul>
+                  {discountCents > 0 && (
+                    <p className="mt-2.5 text-xs font-medium text-[#2D4F3C] tabular-nums">
+                      Promo discount{order.promoCode ? ` (${order.promoCode})` : ''}: −{formatMoney(discountCents)}
+                    </p>
+                  )}
                   {order.fulfillment === 'delivery' && order.deliveryAddress && (
                     <p className="mt-3 text-xs text-[#5C5852]">
                       Delivering to: {order.deliveryAddress}
@@ -296,53 +448,102 @@ export function OrdersView({
                   )}
 
                   {!isCancelled &&
-                    !isCompleted &&
                     order.paymentMethod === 'mpesa_on_delivery' &&
                     (() => {
                       const hotel = hotels.find((h) => h.id === order.hotelId);
-                      if (!hotel?.mpesaType || !hotel?.mpesaNumber) return null;
-                      const accountValue = hotel.mpesaAccount?.trim() || order.orderCode;
+                      const accountValue = hotel?.mpesaAccount?.trim() || order.orderCode;
+                      const refValue = refDrafts[order.id] ?? order.paymentRef ?? '';
                       return (
-                        <div className="mt-4 rounded-xl border border-[#2D4F3C]/25 bg-[#F4F7F5] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                          <div className="space-y-0.5 text-xs">
-                            <p className="font-medium text-[#5C5852]">
-                              {hotel.mpesaType === 'paybill'
-                                ? 'Pay via M-Pesa Paybill'
-                                : 'Pay via M-Pesa Buy Goods Till'}
-                            </p>
-                            <p className="text-sm font-mono font-semibold text-[#171614] tracking-wide tabular-nums">
-                              {hotel.mpesaNumber}
-                              {hotel.mpesaType === 'paybill' ? (
-                                <span className="font-sans text-xs font-normal text-[#5C5852]">
-                                  {' '}
-                                  · Acc:{' '}
-                                  <span className="font-mono font-semibold text-[#171614]">
-                                    {accountValue}
-                                  </span>
+                        <div className="mt-4 space-y-2.5">
+                          {!isCompleted && hotel?.mpesaType && hotel?.mpesaNumber ? (
+                            <div className="rounded-xl border border-[#2D4F3C]/25 bg-[#F4F7F5] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                              <div className="space-y-0.5 text-xs">
+                                <p className="font-medium text-[#5C5852]">
+                                  {hotel.mpesaType === 'paybill'
+                                    ? 'Pay via M-Pesa Paybill'
+                                    : 'Pay via M-Pesa Buy Goods Till'}
+                                </p>
+                                <p className="text-sm font-mono font-semibold text-[#171614] tracking-wide tabular-nums">
+                                  {hotel.mpesaNumber}
+                                  {hotel.mpesaType === 'paybill' ? (
+                                    <span className="font-sans text-xs font-normal text-[#5C5852]">
+                                      {' '}
+                                      · Acc:{' '}
+                                      <span className="font-mono font-semibold text-[#171614]">
+                                        {accountValue}
+                                      </span>
+                                    </span>
+                                  ) : null}
+                                </p>
+                                {hotel.mpesaName?.trim() ? (
+                                  <p className="text-[11px] text-[#5C5852]">{hotel.mpesaName.trim()}</p>
+                                ) : null}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyNumber(order.id, hotel.mpesaNumber!)}
+                                className="inline-flex items-center gap-1 min-h-[34px] px-3 rounded-lg border border-[#2D4F3C]/25 bg-white text-xs font-medium text-[#2D4F3C] hover:bg-[#EAF0EC] transition-colors shrink-0"
+                              >
+                                {copiedOrderId === order.id ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5" />
+                                    <span>Copy number</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          ) : null}
+
+                          <div className="rounded-xl border border-[#E5E1D8] bg-[#FAF9F7] px-4 py-3 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <label
+                                htmlFor={`mpesa-ref-${order.id}`}
+                                className="text-xs font-medium text-[#5C5852]"
+                              >
+                                M-Pesa confirmation code (manual verification)
+                              </label>
+                              {order.paymentRef && (
+                                <span className="font-mono text-[11px] font-semibold text-[#2D4F3C]">
+                                  Saved: {order.paymentRef}
                                 </span>
-                              ) : null}
-                            </p>
-                            {hotel.mpesaName?.trim() ? (
-                              <p className="text-[11px] text-[#5C5852]">{hotel.mpesaName.trim()}</p>
-                            ) : null}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyNumber(order.id, hotel.mpesaNumber!)}
-                            className="inline-flex items-center gap-1 min-h-[34px] px-3 rounded-lg border border-[#2D4F3C]/25 bg-white text-xs font-medium text-[#2D4F3C] hover:bg-[#EAF0EC] transition-colors shrink-0"
-                          >
-                            {copiedOrderId === order.id ? (
-                              <>
-                                <Check className="w-3.5 h-3.5" />
-                                <span>Copied</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3.5 h-3.5" />
-                                <span>Copy number</span>
-                              </>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                id={`mpesa-ref-${order.id}`}
+                                type="text"
+                                maxLength={24}
+                                value={refValue}
+                                onChange={(e) => {
+                                  const next = e.target.value.toUpperCase();
+                                  setRefDrafts((prev) => ({ ...prev, [order.id]: next }));
+                                  if (refErrors[order.id]) {
+                                    setRefErrors((prev) => ({ ...prev, [order.id]: '' }));
+                                  }
+                                }}
+                                placeholder="e.g. TKA1B2C3D4"
+                                className="flex-1 min-w-[160px] min-h-[38px] rounded-lg border border-[#E5E1D8] bg-white px-3 text-xs font-mono uppercase text-[#171614] focus:outline-none focus:ring-2 focus:ring-[#2D4F3C]/30 focus:border-[#2D4F3C]"
+                              />
+                              <button
+                                type="button"
+                                disabled={savingRefId === order.id}
+                                onClick={() => handleSubmitPaymentRef(order)}
+                                className="min-h-[38px] px-4 rounded-lg bg-[#2D4F3C] text-white text-xs font-medium hover:bg-[#233E2F] disabled:opacity-60 transition-colors whitespace-nowrap"
+                              >
+                                {savingRefId === order.id ? 'Saving...' : 'Save code'}
+                              </button>
+                            </div>
+                            {refErrors[order.id] && (
+                              <p className="text-xs text-[#9E2A2B]" role="alert">
+                                {refErrors[order.id]}
+                              </p>
                             )}
-                          </button>
+                          </div>
                         </div>
                       );
                     })()}
@@ -470,6 +671,15 @@ export function OrdersView({
                     <span>Reorder items</span>
                   </button>
 
+                  <button
+                    type="button"
+                    onClick={() => setReceiptOrder(order)}
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-lg border border-[#E5E1D8] bg-white text-xs font-medium text-[#171614] hover:bg-[#F2EFEA] transition-colors whitespace-nowrap"
+                  >
+                    <Receipt className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Receipt</span>
+                  </button>
+
                   {isCompleted && !existingReview && !reviewFormOpen && (
                     <button
                       type="button"
@@ -494,6 +704,7 @@ export function OrdersView({
               </article>
             );
           })}
+          </div>
         </div>
       )}
       <OrderChatDrawer
@@ -502,6 +713,11 @@ export function OrdersView({
         currentUserId={user.uid}
         senderRole="customer"
         senderName={user.displayName || chatOrder?.customerName || 'Customer'}
+      />
+      <OrderReceiptModal
+        order={receiptOrder}
+        hotel={receiptOrder ? hotels.find((h) => h.id === receiptOrder.hotelId) : undefined}
+        onClose={() => setReceiptOrder(null)}
       />
     </section>
   );

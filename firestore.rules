@@ -211,6 +211,35 @@ service cloud.firestore {
         item.note is string && item.note.size() <= 160;
     }
 
+    function orderDiscountCents(data) {
+      return ('discountCents' in data) ? data.discountCents : 0;
+    }
+
+    function isValidAppliedPromo(data) {
+      return !('discountCents' in data) || data.discountCents == 0 || (
+        'promoCode' in data &&
+        data.promoCode.size() >= 3 &&
+        exists(/databases/$(database)/documents/promotions/$(data.promoCode.lower())) &&
+        get(/databases/$(database)/documents/promotions/$(data.promoCode.lower())).data.active == true &&
+        data.subtotalCents >= get(/databases/$(database)/documents/promotions/$(data.promoCode.lower())).data.minOrderCents &&
+        (
+          !('hotelId' in get(/databases/$(database)/documents/promotions/$(data.promoCode.lower())).data) ||
+          get(/databases/$(database)/documents/promotions/$(data.promoCode.lower())).data.hotelId == '' ||
+          ('hotelId' in data && get(/databases/$(database)/documents/promotions/$(data.promoCode.lower())).data.hotelId == data.hotelId)
+        ) &&
+        (
+          (
+            get(/databases/$(database)/documents/promotions/$(data.promoCode.lower())).data.discountType == 'percent' &&
+            data.discountCents <= ((data.subtotalCents * get(/databases/$(database)/documents/promotions/$(data.promoCode.lower())).data.discountValue) / 100) + 1
+          ) ||
+          (
+            get(/databases/$(database)/documents/promotions/$(data.promoCode.lower())).data.discountType == 'fixed_cents' &&
+            data.discountCents <= get(/databases/$(database)/documents/promotions/$(data.promoCode.lower())).data.discountValue
+          )
+        )
+      );
+    }
+
     function isValidOrder(data) {
       return data.keys().hasAll([
           'orderCode', 'userId', 'customerName', 'customerPhone', 'fulfillment',
@@ -224,6 +253,7 @@ service cloud.firestore {
           'deliveryAddress', 'deliveryNotes', 'paymentMethod', 'status',
           'items', 'itemCount', 'subtotalCents', 'deliveryFeeCents',
           'taxCents', 'tipCents', 'totalCents', 'estimatedMinutes',
+          'promoCode', 'discountCents', 'paymentStatus', 'paymentRef',
           'createdAt', 'updatedAt'
         ]) &&
         (!('hotelId' in data) || isValidId(data.hotelId)) &&
@@ -239,6 +269,10 @@ service cloud.firestore {
         (data.fulfillment == 'pickup' || data.deliveryAddress.size() >= 5) &&
         data.deliveryNotes is string && data.deliveryNotes.size() <= 240 &&
         data.paymentMethod in ['mpesa_on_delivery', 'cash_on_delivery', 'card_on_pickup'] &&
+        (!('paymentStatus' in data) || data.paymentStatus in ['pending', 'paid']) &&
+        (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 24 && (data.paymentRef == '' || data.paymentRef.matches('^[A-Z0-9]+$')))) &&
+        (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() <= 24 && (data.promoCode == '' || data.promoCode.matches('^[A-Z0-9_-]+$')))) &&
+        (!('discountCents' in data) || (data.discountCents is int && data.discountCents >= 0 && data.discountCents <= data.subtotalCents)) &&
         isValidOrderStatus(data.status) &&
         data.items is list && data.items.size() >= 1 && data.items.size() <= 20 &&
         isValidOrderItem(data.items[0]) &&
@@ -247,7 +281,7 @@ service cloud.firestore {
         data.deliveryFeeCents is int && data.deliveryFeeCents >= 0 && data.deliveryFeeCents <= 500000 &&
         data.taxCents is int && data.taxCents >= 0 && data.taxCents <= 5000000 &&
         data.tipCents is int && data.tipCents >= 0 && data.tipCents <= 5000000 &&
-        data.totalCents is int && data.totalCents == (data.subtotalCents + data.deliveryFeeCents + data.taxCents + data.tipCents) &&
+        data.totalCents is int && data.totalCents == (data.subtotalCents - orderDiscountCents(data) + data.deliveryFeeCents + data.taxCents + data.tipCents) &&
         data.estimatedMinutes is int && data.estimatedMinutes >= 5 && data.estimatedMinutes <= 180 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -323,6 +357,31 @@ service cloud.firestore {
         data.minOrderCents is int && data.minOrderCents >= 0 && data.minOrderCents <= 5000000 &&
         (!('hotelId' in data) || data.hotelId == '' || isValidId(data.hotelId)) &&
         data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupportTicket(data, ticketId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userName', 'userEmail', 'category',
+          'subject', 'message', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'userName', 'userEmail', 'category',
+          'subject', 'message', 'orderCode', 'hotelName',
+          'status', 'adminReply', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == ticketId && isValidId(data.id) &&
+        data.userId is string && isValidId(data.userId) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+        data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 120 &&
+        data.category in ['order_issue', 'payment', 'delivery', 'account', 'feedback'] &&
+        data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 100 &&
+        data.message is string && data.message.size() >= 10 && data.message.size() <= 1000 &&
+        isValidOptionalString(data, 'orderCode', 16) &&
+        isValidOptionalString(data, 'hotelName', 80) &&
+        data.status in ['open', 'in_progress', 'resolved'] &&
+        isValidOptionalString(data, 'adminReply', 1000) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -511,6 +570,8 @@ service cloud.firestore {
       allow create: if isVerified() &&
         isValidId(orderId) &&
         isValidOrder(incoming()) &&
+        isValidAppliedPromo(incoming()) &&
+        (!('paymentStatus' in incoming()) || incoming().paymentStatus == 'pending') &&
         incoming().customerPhone.matches('^\\+254[17][0-9]{8}$') &&
         incoming().userId == request.auth.uid &&
         incoming().status == 'received' &&
@@ -532,6 +593,12 @@ service cloud.firestore {
             incoming().status == 'cancelled' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           ) ||
+          // Customer Action: attach M-Pesa confirmation code on own non-cancelled order
+          (
+            existing().userId == request.auth.uid &&
+            existing().status != 'cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['paymentRef', 'updatedAt'])
+          ) ||
           // Hotel Manager / System Admin Action: advance status along workflow (terminal states locked)
           (
             (isAdmin() || ('hotelId' in existing() && isHotelManagerOf(existing().hotelId))) &&
@@ -539,6 +606,12 @@ service cloud.firestore {
             existing().status != 'cancelled' &&
             isValidKitchenTransition(existing().status, incoming().status) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'estimatedMinutes', 'updatedAt'])
+          ) ||
+          // Hotel Manager / System Admin Action: verify manual payment status (pending <-> paid)
+          (
+            (isAdmin() || ('hotelId' in existing() && isHotelManagerOf(existing().hotelId))) &&
+            existing().status != 'cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'updatedAt'])
           )
         );
 
@@ -665,6 +738,38 @@ service cloud.firestore {
         ]);
 
       allow delete: if isAdmin() && isValidId(promoId);
+    }
+
+    match /supportTickets/{ticketId} {
+      // Strictly isolated customer support requests: owner or single verified system admin only.
+      allow get: if isSignedIn() && isValidId(ticketId) && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && existing().userId == request.auth.uid
+      );
+
+      allow create: if isVerified() &&
+        isValidId(ticketId) &&
+        isValidSupportTicket(incoming(), ticketId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'open' &&
+        !('adminReply' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(ticketId) &&
+        isValidSupportTicket(incoming(), ticketId) &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'adminReply', 'updatedAt'
+        ]);
+
+      allow delete: if false;
     }
   }
 }
