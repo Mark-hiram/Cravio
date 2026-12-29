@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Clock,
   Copy,
   Download,
+  ImagePlus,
+  Loader2,
   MapPin,
   MessageCircle,
   Minus,
@@ -14,10 +16,12 @@ import {
   Search,
   Smartphone,
   Trash2,
+  X,
 } from 'lucide-react';
 import { DISH_PHOTO_PRESETS, type Dish } from '../data/defaultMenu';
 import type { Hotel, MpesaType } from '../data/hotels';
 import type { HotelMpesaPayload } from '../hooks/useHotels';
+import { uploadDishImage } from '../lib/imageUpload';
 import {
   downloadCsv,
   formatMoney,
@@ -234,6 +238,11 @@ export function HotelPortalView({
   const [dishDietary, setDishDietary] = useState('Halal');
   const [dishDesc, setDishDesc] = useState('');
   const [dishImageUrl, setDishImageUrl] = useState(DISH_PHOTO_PRESETS[0].url);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [imageUploadError, setImageUploadError] = useState('');
+  const [dragActiveImage, setDragActiveImage] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [savingDish, setSavingDish] = useState(false);
   const [dishError, setDishError] = useState('');
 
@@ -355,6 +364,11 @@ export function HotelPortalView({
     setDishDietary('Halal');
     setDishDesc('');
     setDishImageUrl(DISH_PHOTO_PRESETS[0].url);
+    setUploadingImage(false);
+    setUploadProgress(0);
+    setImageUploadError('');
+    setDragActiveImage(false);
+    if (fileInputRef.current) fileInputRef.current.value = '';
     setDishError('');
   };
 
@@ -372,12 +386,45 @@ export function HotelPortalView({
     setDishDietary(dish.dietary || '');
     setDishDesc(dish.description);
     setDishImageUrl(dish.imageUrl || DISH_PHOTO_PRESETS[0].url);
+    setUploadingImage(false);
+    setUploadProgress(0);
+    setImageUploadError('');
+    setDragActiveImage(false);
+    if (fileInputRef.current) fileInputRef.current.value = '';
     setDishError('');
     setShowDishForm(true);
   };
 
+  const handleImportDishImage = async (file: File | null | undefined) => {
+    if (!file || uploadingImage) return;
+    setImageUploadError('');
+    setDishError('');
+    setUploadingImage(true);
+    setUploadProgress(0);
+    try {
+      const downloadUrl = await uploadDishImage(file, hotel.id, (pct) => {
+        setUploadProgress(pct);
+      });
+      setDishImageUrl(downloadUrl);
+    } catch (error) {
+      setImageUploadError(
+        error instanceof Error
+          ? error.message
+          : 'Could not import image. Please try again.',
+      );
+    } finally {
+      setUploadingImage(false);
+      setUploadProgress(0);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
   const handleSaveDish = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (uploadingImage) {
+      setDishError('Please wait for the photo upload to finish.');
+      return;
+    }
     setDishError('');
     const name = truncate(dishName, LIMITS.dishNameMax);
     const description = truncate(dishDesc, LIMITS.dishDescMax);
@@ -1307,10 +1354,107 @@ export function HotelPortalView({
                 />
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-3">
                 <label className="block text-xs font-medium text-[#5C5852]">
-                  Photo (pick a food or wines &amp; spirits preset, or paste an https:// URL)
+                  Food photo (import from device, pick a preset, or paste an https:// URL)
                 </label>
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
+                  className="sr-only"
+                  aria-label="Import food photo from device"
+                  onChange={(e) => {
+                    void handleImportDishImage(e.target.files?.[0]);
+                  }}
+                />
+
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragActiveImage(true);
+                  }}
+                  onDragLeave={() => setDragActiveImage(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragActiveImage(false);
+                    void handleImportDishImage(e.dataTransfer.files?.[0]);
+                  }}
+                  className={`flex flex-col sm:flex-row sm:items-center gap-3 rounded-xl border border-dashed p-3 transition-colors ${
+                    dragActiveImage
+                      ? 'border-[#2D4F3C] bg-[#EAF0EC]'
+                      : 'border-[#D8D3C8] bg-[#FAF9F7]'
+                  }`}
+                >
+                  <div className="relative w-full sm:w-28 h-24 sm:h-20 rounded-lg overflow-hidden bg-[#EAE5DC] shrink-0">
+                    {dishImageUrl ? (
+                      <img
+                        src={dishImageUrl}
+                        alt="Food preview"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-[#807A71]">
+                        <ImagePlus className="w-5 h-5" aria-hidden="true" />
+                      </div>
+                    )}
+                    {dishImageUrl && !uploadingImage && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDishImageUrl('');
+                          setImageUploadError('');
+                        }}
+                        aria-label="Remove selected food photo"
+                        className="absolute top-1 right-1 w-6 h-6 rounded-full bg-[#171614]/75 text-white flex items-center justify-center hover:bg-[#171614]"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex-1 min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={uploadingImage}
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-lg border border-[#2D4F3C]/30 bg-white text-xs font-medium text-[#2D4F3C] hover:bg-[#EAF0EC] disabled:opacity-60 transition-colors"
+                      >
+                        {uploadingImage ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {uploadingImage
+                            ? `Uploading${uploadProgress > 0 ? ` ${uploadProgress}%` : '...'}`
+                            : 'Import photo from device'}
+                        </span>
+                      </button>
+                      <span className="text-[11px] text-[#807A71]">
+                        JPG, PNG, WebP or GIF · auto-resized
+                      </span>
+                    </div>
+
+                    {uploadingImage && (
+                      <div className="h-1.5 w-full rounded-full bg-[#E5E1D8] overflow-hidden">
+                        <div
+                          className="h-full bg-[#2D4F3C] transition-all duration-150"
+                          style={{ width: `${Math.max(8, uploadProgress)}%` }}
+                        />
+                      </div>
+                    )}
+
+                    {imageUploadError && (
+                      <p className="text-[11px] font-medium text-[#9E2A2B] leading-snug" role="alert">
+                        {imageUploadError}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 max-h-60 overflow-y-auto pr-1">
                   {DISH_PHOTO_PRESETS.map((preset) => {
                     const selected = dishImageUrl === preset.url;
@@ -1318,7 +1462,10 @@ export function HotelPortalView({
                       <button
                         key={preset.url}
                         type="button"
-                        onClick={() => setDishImageUrl(preset.url)}
+                        onClick={() => {
+                          setDishImageUrl(preset.url);
+                          setImageUploadError('');
+                        }}
                         className={`overflow-hidden rounded-lg border text-left transition-colors ${
                           selected
                             ? 'border-[#2D4F3C] ring-2 ring-[#2D4F3C]/30'
@@ -1341,8 +1488,11 @@ export function HotelPortalView({
                   type="text"
                   maxLength={LIMITS.imageUrlMax}
                   value={dishImageUrl}
-                  onChange={(e) => setDishImageUrl(e.target.value)}
-                  placeholder="https://... or choose a photo above"
+                  onChange={(e) => {
+                    setDishImageUrl(e.target.value);
+                    setImageUploadError('');
+                  }}
+                  placeholder="https://... or import / choose a photo above"
                   className="w-full min-h-[40px] rounded-lg border border-[#E5E1D8] bg-[#FAF9F7] px-3 text-xs text-[#5C5852]"
                 />
               </div>
@@ -1352,10 +1502,16 @@ export function HotelPortalView({
               <div className="flex items-center gap-2 pt-1">
                 <button
                   type="submit"
-                  disabled={savingDish}
+                  disabled={savingDish || uploadingImage}
                   className="min-h-[42px] px-5 rounded-lg bg-[#2D4F3C] text-white text-xs font-medium hover:bg-[#233E2F] disabled:opacity-60"
                 >
-                  {savingDish ? 'Saving...' : editingDish ? 'Save changes' : 'Add food to menu'}
+                  {savingDish
+                    ? 'Saving...'
+                    : uploadingImage
+                      ? 'Uploading photo...'
+                      : editingDish
+                        ? 'Save changes'
+                        : 'Add food to menu'}
                 </button>
                 <button
                   type="button"

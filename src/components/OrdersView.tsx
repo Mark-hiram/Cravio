@@ -316,6 +316,7 @@ export function OrdersView({
             const currentIdx = steps.findIndex((s) => s.key === order.status);
             const isCancelled = order.status === 'cancelled';
             const isCompleted = order.status === 'completed';
+            const isActive = !isCancelled && !isCompleted;
             const existingReview = reviewsByOrderId[order.id];
             const reviewFormOpen = openReviewOrderId === order.id;
             const isPaid = order.paymentStatus === 'paid';
@@ -355,10 +356,23 @@ export function OrdersView({
                       <span aria-hidden="true">·</span>
                       <span>{formatOrderTime(order)}</span>
                     </p>
-                    <h2 className="mt-1.5 font-display text-xl font-semibold text-[#171614]">
-                      {formatStatusLabel(order.status, order.fulfillment)}
-                    </h2>
-                    {!isCancelled && !isCompleted && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2.5">
+                      <h2 className="font-display text-xl font-semibold text-[#171614]">
+                        {formatStatusLabel(order.status, order.fulfillment)}
+                      </h2>
+                      {isActive && (
+                        <span
+                          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border border-[#2D4F3C]/25 bg-[#EAF0EC] text-[11px] font-semibold text-[#2D4F3C]"
+                        >
+                          <span
+                            className="w-2 h-2 rounded-full bg-[#2D4F3C] animate-live-dot"
+                            aria-hidden="true"
+                          />
+                          <span>In progress</span>
+                        </span>
+                      )}
+                    </div>
+                    {isActive && (
                       <p className="mt-1 text-xs text-[#5C5852] tabular-nums">
                         Estimated total wait: ~{order.estimatedMinutes} min
                       </p>
@@ -390,12 +404,13 @@ export function OrdersView({
                     >
                       {steps.map((s, idx) => {
                         const done = currentIdx >= idx;
+                        const isCurrentStep = isActive && currentIdx === idx;
                         return (
                           <div key={s.key}>
                             <div
                               className={`h-1.5 rounded-full transition-colors ${
                                 done ? 'bg-[#2D4F3C]' : 'bg-[#E5E1D8]'
-                              }`}
+                              } ${isCurrentStep ? 'animate-active-bar' : ''}`}
                             />
                             <p
                               className={`mt-2 text-[11px] sm:text-xs flex items-center gap-1 ${

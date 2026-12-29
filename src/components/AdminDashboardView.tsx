@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Download, Pencil, Plus, Trash2, UserPlus } from 'lucide-react';
+import { Download, KeyRound, Pencil, Plus, Trash2, UserPlus } from 'lucide-react';
 import type { Dish } from '../data/defaultMenu';
 import { HOTEL_COVER_PRESETS, type Hotel, type MpesaType } from '../data/hotels';
 import type { HotelSavePayload } from '../hooks/useHotels';
@@ -44,8 +44,13 @@ interface AdminDashboardViewProps {
     hotelId: string;
     hotelName: string;
   }) => Promise<void>;
+  onUpdateHotelStaff: (
+    staff: HotelStaffRecord,
+    updates: { displayName: string; hotelId: string; hotelName: string },
+  ) => Promise<void>;
   onToggleStaffActive: (staff: HotelStaffRecord) => Promise<void>;
   onRemoveHotelStaff: (email: string) => Promise<void>;
+  onResetStaffPassword: (email: string) => Promise<void>;
   onCreatePromotion: (payload: {
     code: string;
     title: string;
@@ -91,8 +96,10 @@ export function AdminDashboardView({
   onToggleAvailability,
   onSeedMenu,
   onAssignHotelStaff,
+  onUpdateHotelStaff,
   onToggleStaffActive,
   onRemoveHotelStaff,
+  onResetStaffPassword,
   onCreatePromotion,
   onTogglePromotionActive,
   onDeletePromotion,
@@ -154,6 +161,16 @@ export function AdminDashboardView({
   const [staffHotelId, setStaffHotelId] = useState(hotels[0]?.id ?? '');
   const [assigning, setAssigning] = useState(false);
   const [staffError, setStaffError] = useState('');
+  const [editingStaffEmail, setEditingStaffEmail] = useState<string | null>(null);
+  const [editStaffName, setEditStaffName] = useState('');
+  const [editStaffHotelId, setEditStaffHotelId] = useState('');
+  const [savingStaffEmail, setSavingStaffEmail] = useState<string | null>(null);
+  const [resettingStaffEmail, setResettingStaffEmail] = useState<string | null>(null);
+  const [staffActionNotice, setStaffActionNotice] = useState<{
+    email: string;
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const activeOrders = orders.filter((o) => o.status !== 'completed' && o.status !== 'cancelled');
   const totalRevenueCents = orders
@@ -468,6 +485,78 @@ export function AdminDashboardView({
       setStaffError('Could not save hotel account. Please try again.');
     } finally {
       setAssigning(false);
+    }
+  };
+
+  const openEditStaff = (staff: HotelStaffRecord) => {
+    setEditingStaffEmail(staff.email);
+    setEditStaffName(staff.displayName);
+    setEditStaffHotelId(staff.hotelId);
+    setStaffActionNotice(null);
+  };
+
+  const handleSaveEditStaff = async (staff: HotelStaffRecord) => {
+    const cleanName = editStaffName.trim();
+    const targetHotel = hotels.find((h) => h.id === editStaffHotelId);
+    if (!cleanName || !targetHotel) {
+      setStaffActionNotice({
+        email: staff.email,
+        type: 'error',
+        text: 'Enter a manager name and choose a hotel.',
+      });
+      return;
+    }
+    setSavingStaffEmail(staff.email);
+    setStaffActionNotice(null);
+    try {
+      await onUpdateHotelStaff(staff, {
+        displayName: cleanName,
+        hotelId: targetHotel.id,
+        hotelName: targetHotel.name,
+      });
+      setEditingStaffEmail(null);
+      setStaffActionNotice({
+        email: staff.email,
+        type: 'success',
+        text: 'Account details updated.',
+      });
+    } catch {
+      setStaffActionNotice({
+        email: staff.email,
+        type: 'error',
+        text: 'Could not update hotel account right now.',
+      });
+    } finally {
+      setSavingStaffEmail(null);
+    }
+  };
+
+  const handleSendStaffPasswordReset = async (staff: HotelStaffRecord) => {
+    setResettingStaffEmail(staff.email);
+    setStaffActionNotice(null);
+    try {
+      await onResetStaffPassword(staff.email);
+      setStaffActionNotice({
+        email: staff.email,
+        type: 'success',
+        text: `Password reset email sent to ${staff.email}.`,
+      });
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code || '')
+          : '';
+      const message =
+        code === 'auth/user-not-found'
+          ? 'No password login found for this email yet. Ask the manager to sign in with Google or register with Email/Password first.'
+          : 'Could not send reset email right now. Check Firebase Console -> Authentication -> Sign-in method.';
+      setStaffActionNotice({
+        email: staff.email,
+        type: 'error',
+        text: message,
+      });
+    } finally {
+      setResettingStaffEmail(null);
     }
   };
 
@@ -1502,13 +1591,13 @@ export function AdminDashboardView({
                 Create restaurant account
               </h2>
               <p className="mt-1 text-xs text-[#5C5852] leading-relaxed">
-                Hotels cannot self-register. Only the System Admin can issue, pause, or revoke hotel manager logins. Enter a manager&apos;s Google email to unlock the Hotel Portal for their hotel only.
+                Hotels cannot self-register. Only the System Admin can issue, pause, edit, or revoke hotel manager logins. Enter a manager&apos;s email to unlock the Hotel Portal for their hotel only.
               </p>
             </div>
 
             <div>
               <label className="block text-xs font-medium text-[#5C5852] mb-1">
-                Manager Google email
+                Manager email (Google or Email/Password)
               </label>
               <input
                 type="email"
@@ -1562,6 +1651,10 @@ export function AdminDashboardView({
               <UserPlus className="w-4 h-4" aria-hidden="true" />
               <span>{assigning ? 'Creating account...' : 'Create restaurant account'}</span>
             </button>
+
+            <p className="text-[11px] text-[#807A71] leading-relaxed border-t border-[#E5E1D8] pt-3">
+              For account security, password changes are handled via Firebase&apos;s password reset link sent to the manager&apos;s email. Passwords are never stored inside Firestore.
+            </p>
           </form>
 
           <div className="lg:col-span-7 bg-white border border-[#E5E1D8] rounded-2xl overflow-hidden">
@@ -1577,41 +1670,128 @@ export function AdminDashboardView({
               </div>
             ) : (
               <ul className="divide-y divide-[#E5E1D8]">
-                {hotelStaff.map((staff) => (
-                  <li
-                    key={staff.email}
-                    className="p-4 sm:px-5 flex flex-wrap items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-[#171614]">
-                        {staff.displayName}{' '}
-                        <span className="font-normal text-[#5C5852]">· {staff.hotelName}</span>
-                      </p>
-                      <p className="text-xs text-[#807A71] truncate">{staff.email}</p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onToggleStaffActive(staff)}
-                        className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium whitespace-nowrap ${
-                          staff.active
-                            ? 'border-[#2D4F3C] bg-[#EAF0EC] text-[#2D4F3C]'
-                            : 'border-[#E5E1D8] bg-[#FAF9F7] text-[#5C5852]'
-                        }`}
-                      >
-                        {staff.active ? 'Active' : 'Paused'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onRemoveHotelStaff(staff.email)}
-                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#807A71] hover:text-[#9E2A2B] hover:bg-[#FAF9F7]"
-                        aria-label={`Remove ${staff.email}`}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </li>
-                ))}
+                {hotelStaff.map((staff) => {
+                  const isEditing = editingStaffEmail === staff.email;
+                  const isSaving = savingStaffEmail === staff.email;
+                  const isResetting = resettingStaffEmail === staff.email;
+                  const rowNotice =
+                    staffActionNotice?.email === staff.email ? staffActionNotice : null;
+
+                  return (
+                    <li key={staff.email} className="p-4 sm:px-5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-[#171614]">
+                            {staff.displayName}{' '}
+                            <span className="font-normal text-[#5C5852]">· {staff.hotelName}</span>
+                          </p>
+                          <p className="text-xs text-[#807A71] truncate">{staff.email}</p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isResetting}
+                            onClick={() => void handleSendStaffPasswordReset(staff)}
+                            className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg border border-[#E5E1D8] bg-white text-xs font-medium text-[#171614] hover:bg-[#FAF9F7] disabled:opacity-60 whitespace-nowrap"
+                          >
+                            <KeyRound className="w-3.5 h-3.5 text-[#5C5852]" aria-hidden="true" />
+                            <span>{isResetting ? 'Sending...' : 'Reset password'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              isEditing ? setEditingStaffEmail(null) : openEditStaff(staff)
+                            }
+                            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-[#E5E1D8] text-[#5C5852] hover:text-[#171614] hover:bg-[#FAF9F7]"
+                            aria-label={`Edit ${staff.email}`}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onToggleStaffActive(staff)}
+                            className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium whitespace-nowrap ${
+                              staff.active
+                                ? 'border-[#2D4F3C] bg-[#EAF0EC] text-[#2D4F3C]'
+                                : 'border-[#E5E1D8] bg-[#FAF9F7] text-[#5C5852]'
+                            }`}
+                          >
+                            {staff.active ? 'Active' : 'Paused'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onRemoveHotelStaff(staff.email)}
+                            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#807A71] hover:text-[#9E2A2B] hover:bg-[#FAF9F7]"
+                            aria-label={`Remove ${staff.email}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {isEditing && (
+                        <div className="rounded-xl border border-[#E5E1D8] bg-[#FAF9F7] p-3.5 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                          <div className="sm:col-span-5">
+                            <label className="block text-[11px] font-medium text-[#5C5852] mb-1">
+                              Manager name
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={80}
+                              value={editStaffName}
+                              onChange={(e) => setEditStaffName(e.target.value)}
+                              className="w-full min-h-[38px] rounded-lg border border-[#E5E1D8] bg-white px-3 text-xs text-[#171614]"
+                            />
+                          </div>
+                          <div className="sm:col-span-4">
+                            <label className="block text-[11px] font-medium text-[#5C5852] mb-1">
+                              Assigned hotel
+                            </label>
+                            <select
+                              value={editStaffHotelId}
+                              onChange={(e) => setEditStaffHotelId(e.target.value)}
+                              className="w-full min-h-[38px] rounded-lg border border-[#E5E1D8] bg-white px-2.5 text-xs text-[#171614]"
+                            >
+                              {hotels.map((h) => (
+                                <option key={h.id} value={h.id}>
+                                  {h.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="sm:col-span-3 flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => void handleSaveEditStaff(staff)}
+                              className="flex-1 min-h-[38px] px-3 rounded-lg bg-[#2D4F3C] text-white text-xs font-medium hover:bg-[#233E2F] disabled:opacity-60"
+                            >
+                              {isSaving ? 'Saving...' : 'Save'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingStaffEmail(null)}
+                              className="min-h-[38px] px-2.5 rounded-lg border border-[#E5E1D8] bg-white text-xs text-[#5C5852] hover:bg-[#F2EFEA]"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {rowNotice && (
+                        <p
+                          className={`text-xs font-medium ${
+                            rowNotice.type === 'success' ? 'text-[#2D4F3C]' : 'text-[#9E2A2B]'
+                          }`}
+                          role={rowNotice.type === 'error' ? 'alert' : undefined}
+                        >
+                          {rowNotice.text}
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>

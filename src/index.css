@@ -142,6 +142,36 @@
   will-change: transform;
 }
 
+@keyframes softStatusPulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgba(45, 79, 60, 0.4);
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 0.85;
+    box-shadow: 0 0 0 5px rgba(45, 79, 60, 0);
+  }
+}
+
+@keyframes softBarPulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.62;
+  }
+}
+
+.animate-live-dot {
+  animation: softStatusPulse 2.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.animate-active-bar {
+  animation: softBarPulse 2.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }

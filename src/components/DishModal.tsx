@@ -20,6 +20,26 @@ interface DishModalProps {
   }) => void;
 }
 
+const FOOD_QUICK_NOTES = [
+  'No onions',
+  'Extra spicy',
+  'Mild spice',
+  'Less oil',
+  'No coriander',
+  'Sauce on side',
+  'Nut allergy',
+  'Gluten-free',
+] as const;
+
+const DRINK_QUICK_NOTES = [
+  'Extra chilled',
+  'No ice',
+  'With lemon',
+  'Include glasses',
+  'No sugar',
+  'Room temp',
+] as const;
+
 export function DishModal({
   dish,
   isFavorite = false,
@@ -72,6 +92,33 @@ export function DishModal({
         ? current.filter((id) => id !== optionId)
         : [...current, optionId];
       return { ...prev, [groupId]: next };
+    });
+  };
+
+  const quickNotes =
+    dish.category === 'Drinks' || dish.category === 'Wines & Spirits'
+      ? DRINK_QUICK_NOTES
+      : FOOD_QUICK_NOTES;
+
+  const noteParts = note
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  const isQuickNoteActive = (preset: string) =>
+    noteParts.some((part) => part.toLowerCase() === preset.toLowerCase());
+
+  const toggleQuickNote = (preset: string) => {
+    setNote((prev) => {
+      const parts = prev
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean);
+      const exists = parts.some((part) => part.toLowerCase() === preset.toLowerCase());
+      const nextParts = exists
+        ? parts.filter((part) => part.toLowerCase() !== preset.toLowerCase())
+        : [...parts, preset];
+      return truncate(nextParts.join(', '), LIMITS.itemNoteMax);
     });
   };
 
@@ -240,9 +287,38 @@ export function DishModal({
             )}
 
             <div className="mt-6 pt-4 border-t border-[#E5E1D8]">
-              <label htmlFor="dish-note" className="block text-sm font-semibold text-[#171614] mb-2">
-                Kitchen instructions
-              </label>
+              <div className="flex items-baseline justify-between gap-2 mb-2.5">
+                <label htmlFor="dish-note" className="block text-sm font-semibold text-[#171614]">
+                  Kitchen instructions
+                </label>
+                <span className="text-[11px] text-[#807A71] tabular-nums">
+                  {note.length}/{LIMITS.itemNoteMax}
+                </span>
+              </div>
+              <div
+                className="flex flex-wrap gap-1.5 mb-3"
+                role="group"
+                aria-label="Quick allergy and preference notes"
+              >
+                {quickNotes.map((preset) => {
+                  const active = isQuickNoteActive(preset);
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => toggleQuickNote(preset)}
+                      className={`min-h-[32px] px-3 rounded-full border text-xs font-medium transition-colors whitespace-nowrap ${
+                        active
+                          ? 'border-[#2D4F3C] bg-[#EAF0EC] text-[#2D4F3C]'
+                          : 'border-[#E5E1D8] bg-[#FAF9F7] text-[#5C5852] hover:border-[#2D4F3C]/40 hover:text-[#171614]'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  );
+                })}
+              </div>
               <textarea
                 id="dish-note"
                 rows={2}

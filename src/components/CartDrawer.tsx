@@ -54,8 +54,11 @@ const TIP_OPTIONS = [
   { label: 'No tip', cents: 0 },
   { label: 'KSh 50', cents: 5000 },
   { label: 'KSh 100', cents: 10000 },
+  { label: 'KSh 150', cents: 15000 },
   { label: 'KSh 200', cents: 20000 },
+  { label: 'KSh 300', cents: 30000 },
 ];
+const MAX_CUSTOM_TIP_KES = 50000;
 
 export function CartDrawer({
   open,
@@ -85,6 +88,7 @@ export function CartDrawer({
   const [deliveryNotes, setDeliveryNotes] = useState('');
   const [paymentChoice, setPaymentChoice] = useState<'mpesa' | 'cash'>('mpesa');
   const [tipCents, setTipCents] = useState(5000);
+  const [customTip, setCustomTip] = useState('');
   const [promoInput, setPromoInput] = useState('');
   const [appliedPromoCode, setAppliedPromoCode] = useState('');
   const [promoError, setPromoError] = useState('');
@@ -789,26 +793,64 @@ export function CartDrawer({
                 )}
               </div>
 
-              <div className="pt-4 border-t border-[#E5E1D8]">
-                <div className="flex items-baseline justify-between mb-2">
+              <div className="pt-4 border-t border-[#E5E1D8] space-y-2">
+                <div className="flex items-baseline justify-between">
                   <h3 className="text-sm font-semibold text-[#171614]">Rider tip</h3>
-                  <span className="text-xs text-[#5C5852] tabular-nums">{formatMoney(tipCents)}</span>
+                  <span className="text-xs font-medium text-[#5C5852] tabular-nums">{formatMoney(tipCents)}</span>
                 </div>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {TIP_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.label}
-                      type="button"
-                      onClick={() => setTipCents(opt.cents)}
-                      className={`min-h-[40px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
-                        tipCents === opt.cents
-                          ? 'border-[#2D4F3C] bg-[#EAF0EC] text-[#171614]'
-                          : 'border-[#E5E1D8] bg-white text-[#5C5852] hover:text-[#171614]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+                <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Quick rider tip presets">
+                  {TIP_OPTIONS.map((opt) => {
+                    const isSelected = customTip === '' && tipCents === opt.cents;
+                    return (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        aria-pressed={isSelected}
+                        onClick={() => {
+                          setCustomTip('');
+                          setTipCents(opt.cents);
+                        }}
+                        className={`min-h-[40px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap tabular-nums ${
+                          isSelected
+                            ? 'border-[#2D4F3C] bg-[#EAF0EC] text-[#171614]'
+                            : 'border-[#E5E1D8] bg-white text-[#5C5852] hover:text-[#171614] hover:border-[#2D4F3C]/40'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-2 pt-0.5">
+                  <label htmlFor="checkout-custom-tip" className="text-xs text-[#5C5852] whitespace-nowrap">
+                    Custom (KSh)
+                  </label>
+                  <input
+                    id="checkout-custom-tip"
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    max={MAX_CUSTOM_TIP_KES}
+                    step={10}
+                    value={customTip}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (raw === '') {
+                        setCustomTip('');
+                        setTipCents(0);
+                        return;
+                      }
+                      const parsed = Number(raw);
+                      if (!Number.isFinite(parsed) || parsed < 0) return;
+                      const clamped = Math.min(MAX_CUSTOM_TIP_KES, Math.round(parsed));
+                      setCustomTip(String(clamped));
+                      setTipCents(clamped * 100);
+                    }}
+                    placeholder="Other amount"
+                    className={`flex-1 min-h-[38px] rounded-lg border bg-[#FAF9F7] px-3 text-xs text-[#171614] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#2D4F3C]/30 focus:border-[#2D4F3C] ${
+                      customTip !== '' ? 'border-[#2D4F3C] bg-[#EAF0EC]/40' : 'border-[#E5E1D8]'
+                    }`}
+                  />
                 </div>
               </div>
 

@@ -165,8 +165,8 @@
         },
         "imageUrl": {
           "type": "string",
-          "maxLength": 300,
-          "description": "Optional local asset path for dish photo."
+          "maxLength": 500,
+          "description": "Optional local asset path or HTTPS/Firebase Storage URL for dish photo."
         },
         "available": {
           "type": "boolean",
@@ -310,7 +310,7 @@
         },
         "imageUrl": {
           "type": "string",
-          "maxLength": 300
+          "maxLength": 500
         },
         "createdAt": {
           "type": "string",

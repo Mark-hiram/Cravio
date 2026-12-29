@@ -126,7 +126,7 @@ service cloud.firestore {
         data.prepMinutes is int && data.prepMinutes >= 1 && data.prepMinutes <= 240 &&
         (!('calories' in data) || (data.calories is int && data.calories >= 0 && data.calories <= 10000)) &&
         isValidOptionalString(data, 'dietary', 40) &&
-        isValidOptionalString(data, 'imageUrl', 300) &&
+        isValidOptionalString(data, 'imageUrl', 500) &&
         data.available is bool &&
         data.featured is bool &&
         data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
@@ -191,7 +191,7 @@ service cloud.firestore {
         data.hotelName is string && data.hotelName.size() >= 1 && data.hotelName.size() <= 80 &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
         data.priceCents is int && data.priceCents >= 0 && data.priceCents <= 2000000 &&
-        isValidOptionalString(data, 'imageUrl', 300) &&
+        isValidOptionalString(data, 'imageUrl', 500) &&
         data.createdAt is timestamp;
     }
 

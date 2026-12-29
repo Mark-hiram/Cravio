@@ -191,9 +191,12 @@ export function useHotels(options?: {
 
   const seedHotels = useCallback(async () => {
     try {
+      const existingSnap = await getDocs(query(collection(db, 'hotels'), limit(50)));
+      const existingIds = new Set(existingSnap.docs.map((d) => d.id));
       const batch = writeBatch(db);
       DEFAULT_SEEDED_HOTELS.forEach((hotel, idx) => {
         const id = sanitizeId(hotel.id);
+        const ref = doc(db, 'hotels', id);
         const fields = buildHotelDocFields(
           {
             id,
@@ -216,11 +219,32 @@ export function useHotels(options?: {
           id,
           idx + 1,
         );
-        batch.set(doc(db, 'hotels', id), {
-          ...fields,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        if (existingIds.has(id)) {
+          batch.update(ref, {
+            name: fields.name,
+            area: fields.area,
+            address: fields.address,
+            cuisine: fields.cuisine,
+            description: fields.description,
+            deliveryMinutes: fields.deliveryMinutes,
+            pickupMinutes: fields.pickupMinutes,
+            deliveryFeeCents: fields.deliveryFeeCents,
+            freeDeliveryThresholdCents: fields.freeDeliveryThresholdCents,
+            hours: fields.hours,
+            coverImage: fields.coverImage,
+            lat: fields.lat,
+            lng: fields.lng,
+            active: fields.active,
+            sortOrder: fields.sortOrder,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.set(ref, {
+            ...fields,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
       });
       await batch.commit();
       setHotels(DEFAULT_SEEDED_HOTELS);

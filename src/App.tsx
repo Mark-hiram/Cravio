@@ -1475,28 +1475,44 @@ export default function App() {
   };
 
   const handleSeedMenu = async () => {
+    if (!isSystemAdmin) {
+      showToast('Only the verified System Admin can publish all hotel menus');
+      return;
+    }
     try {
+      const existingSnap = await getDocs(query(collection(db, 'menuItems'), limit(100)));
+      const existingIds = new Set(existingSnap.docs.map((d) => d.id));
       const batch = writeBatch(db);
       for (const dish of DEFAULT_MENU) {
-        const ref = doc(db, 'menuItems', sanitizeId(dish.id));
+        const docId = sanitizeId(dish.id);
+        const ref = doc(db, 'menuItems', docId);
         const payload: Record<string, unknown> = {
           hotelId: sanitizeId(dish.hotelId),
           hotelName: truncate(dish.hotelName, LIMITS.dishNameMax),
           name: truncate(dish.name, LIMITS.dishNameMax),
           category: dish.category,
           description: truncate(dish.description, LIMITS.dishDescMax),
-          priceCents: dish.priceCents,
-          prepMinutes: dish.prepMinutes,
-          available: dish.available,
-          featured: dish.featured,
-          sortOrder: dish.sortOrder,
-          createdAt: serverTimestamp(),
+          priceCents: Math.max(0, Math.round(dish.priceCents)),
+          prepMinutes: Math.max(1, Math.min(240, Math.round(dish.prepMinutes))),
+          available: Boolean(dish.available),
+          featured: Boolean(dish.featured),
+          sortOrder: Math.max(0, Math.min(1000, Math.round(dish.sortOrder))),
           updatedAt: serverTimestamp(),
         };
-        if (typeof dish.calories === 'number') payload.calories = dish.calories;
+        if (typeof dish.calories === 'number') {
+          payload.calories = Math.max(0, Math.min(10000, Math.round(dish.calories)));
+        }
         if (dish.dietary) payload.dietary = truncate(dish.dietary, LIMITS.dietaryMax);
         if (dish.imageUrl) payload.imageUrl = truncate(dish.imageUrl, LIMITS.imageUrlMax);
-        batch.set(ref, payload);
+
+        if (existingIds.has(docId)) {
+          batch.update(ref, payload);
+        } else {
+          batch.set(ref, {
+            ...payload,
+            createdAt: serverTimestamp(),
+          });
+        }
       }
       await batch.commit();
       setMenuSynced(true);
@@ -1675,6 +1691,32 @@ export default function App() {
       showToast(`Granted ${payload.hotelName} access to ${emailKey}`);
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  };
+
+  const handleUpdateHotelStaff = async (
+    staff: HotelStaffRecord,
+    updates: { displayName: string; hotelId: string; hotelName: string },
+  ) => {
+    const path = `hotelStaff/${staff.email}`;
+    const displayName = truncate(updates.displayName, 80);
+    const hotelId = sanitizeId(updates.hotelId);
+    const hotelName = truncate(updates.hotelName, 80);
+    try {
+      await updateDoc(doc(db, 'hotelStaff', staff.email), {
+        displayName,
+        hotelId,
+        hotelName,
+        updatedAt: serverTimestamp(),
+      });
+      setHotelStaff((prev) =>
+        prev.map((s) =>
+          s.email === staff.email ? { ...s, displayName, hotelId, hotelName } : s,
+        ),
+      );
+      showToast(`Updated account for ${displayName}`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
     }
   };
 
@@ -2716,8 +2758,10 @@ export default function App() {
             onToggleAvailability={handleToggleAvailability}
             onSeedMenu={handleSeedMenu}
             onAssignHotelStaff={handleAssignHotelStaff}
+            onUpdateHotelStaff={handleUpdateHotelStaff}
             onToggleStaffActive={handleToggleStaffActive}
             onRemoveHotelStaff={handleRemoveHotelStaff}
+            onResetStaffPassword={handleResetPassword}
             onCreatePromotion={handleCreatePromotion}
             onTogglePromotionActive={handleTogglePromotionActive}
             onDeletePromotion={handleDeletePromotion}

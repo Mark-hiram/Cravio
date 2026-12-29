@@ -37,7 +37,7 @@ export const LIMITS = {
   dishNameMax: 80,
   dishDescMax: 280,
   dietaryMax: 40,
-  imageUrlMax: 300,
+  imageUrlMax: 500,
   customerNameMin: 2,
   customerNameMax: 80,
   phoneMin: 5,
